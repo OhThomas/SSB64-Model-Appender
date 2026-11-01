@@ -16,7 +16,7 @@ import subprocess
 import binascii
 import re
 from inspect import currentframe, getframeinfo
-from ssb_binary_model_adder_arguments import args
+from ssb_binary_model_arguments import args
 from ssb_binary_model_main import update_main_pointer_data
 from ssb_binary_model_adder_folder import add_files
 from ssb_binary_model_functions import remove_hex_from_range, backup_main_file

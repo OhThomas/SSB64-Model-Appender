@@ -8,7 +8,7 @@ import shutil
 import os
 import subprocess
 from inspect import currentframe, getframeinfo
-from ssb_binary_model_adder_arguments import args
+from ssb_binary_model_arguments import args
 from ssb_binary_model_functions import read_hex_from_offset, backup_main_file
 
 def error_message(e,cf=currentframe()):

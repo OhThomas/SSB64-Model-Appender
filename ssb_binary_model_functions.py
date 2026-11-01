@@ -7,7 +7,7 @@ import binascii
 import datetime
 import shutil
 from inspect import currentframe, getframeinfo
-from ssb_binary_model_adder_arguments import args
+from ssb_binary_model_arguments import args
 
 def error_message(e,cf=currentframe()):
     print(f'File "{os.path.basename(getframeinfo(cf).filename)}", line {cf.f_lineno}, An error occurred: \n{e}\n')

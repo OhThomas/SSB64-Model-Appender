@@ -7,7 +7,7 @@ import os
 import re
 import datetime
 from inspect import currentframe, getframeinfo
-from ssb_binary_model_adder_arguments import args
+from ssb_binary_model_arguments import args
 from ssb_binary_model_functions import find_first_pointer_original_character, read_hex_from_offset, write_hex_from_offset, append_hex_from_offset
 
 def error_message(e,cf=currentframe()):

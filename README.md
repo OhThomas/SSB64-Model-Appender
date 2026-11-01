@@ -52,6 +52,7 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | -main_file | Updates pointers in this main file that use this character file.|
 | -req_file | Specifies which pointers to update in main character file (-main_file) based on the txt req list, ex: '0FFE Dedede Character'. Will use first txt req file with 'Character' in the name if not set.|
 | -no_main | Prevents program from asking to continue without main character file.|
+| -no_main_backup | Prevents program from backing up main character file.|
 | -debug | Prints debugging messages to output.|
 | -python | Python version or location to run python commands with.|
 | -overwrite | Forces overwrite, making output go to -file.|
