@@ -6,6 +6,7 @@
 #       right now adding data with offset doesn't work properly when done multiple times.
 #   *   fix formatting of this file
 #   *   repurpose find_last_pointer_original_character
+#   *   delete functions that are now duplicated in ssb_binary_model_functions and make sure it still works
 
 # Copyright (C) 2025 Thomas Rader
 
@@ -19,7 +20,7 @@ from inspect import currentframe, getframeinfo
 from ssb_binary_model_arguments import args
 from ssb_binary_model_main import update_main_pointer_data
 from ssb_binary_model_adder_folder import add_files
-from ssb_binary_model_functions import remove_hex_from_range, backup_main_file
+from ssb_binary_model_functions import remove_hex_from_range, backup_main_file, check_for_main, get_first_pointer_original_character, setup_file_paths
 
 file_path = args.file
 file_to_add_path = args.file_to_add
@@ -415,104 +416,21 @@ if add != "" and subtract != "":
 if palette_costume != "" and not (costume_regex.match(str(palette_costume).upper())):
     error_message(f"Error, palette_costume doesn't match DE000000 0EXXXXXX, exiting.")
     exit(1)
-if not args.no_main and args.main_file == "":
-    main_candidates = search_for_main(file_path)
-    response = "N"
-    print("-no_main isn't set and no -main_file given, if updating a character file it's important to update main pointers too.")
-    if main_candidates:
-        print("Here are some possible candidates to use for the main file:")
-        main_num = 0
-        for main_files in main_candidates:
-            print(f"{main_num}: {main_files}")
-            main_num = main_num + 1
-        print("Enter the leftmost number to use the corresponding file or\nEnter Y to continue without main or\nEnter C to cancel.")
-        response = input()
-        if response.isdigit():
-            if int(response) >= len(main_candidates) or int(response) < 0:
-                error_message(f"Response ({response}) isn't valid, please try again.")
-                exit(1)
-            else:
-                args.main_file = main_candidates[int(response)]
-        elif response.upper() != "Y":
-            exit(0)
-    else:
-        print("Would you like to continue without a main character file? Enter Y/N")
-        response = input()
-        if response.upper() != "Y":
-            exit(0)
-if args.main_file != "":
-    if not os.path.exists(args.main_file):
-        error_message(f"Main file not found {args.main_file}.")
-        exit(1)
-    # Setting first main pointer
-    if first_pointer_main == -1:
-        first_pointer_main = find_first_pointer_original_character(args.main_file)
+
+# Checking for main file
+args.main_file = check_for_main(file_path,args.main_file,args.no_main)
+first_pointer_main = get_first_pointer_original_character(args.main_file,first_pointer_main,args.debug)
 
 # Folder code redirection
 if folder_to_add_path != "":
     add_files()
     exit(0)
 
-# Duplicating file
-try:
-    # Get the current working directory
-    current_directory = os.getcwd()
-
-    # Construct full paths for source and destination
-    source_path = os.path.join(current_directory, file_path)
-    destination_path = os.path.join(current_directory, output_path)
-    if file_to_add_path != "":
-        file_to_add_path = os.path.join(current_directory, file_to_add_path)
-        file_to_add_path_temp = os.path.join(current_directory, file_to_add_path+"_temp")
-
-        # Getting size of file to add so we can add it to pointer offsets
-        offset_to_add = os.path.getsize(file_to_add_path)
-    elif args.delete != "":
-        offset_to_add = 4 # setting later
-    else:
-        if add == "":
-            offset_to_add = (int(subtract, 16) * -1)
-        else:
-            offset_to_add = int(add, 16)
-
-    # Setting temp output if we're overwriting
-    if file_path == output_path and overwrite == True:
-        output_path = output_path+"temp"
-        destination_path = os.path.join(current_directory, output_path)
-
-    if file_path == output_path:
-        error_message(f"Error: The file '{file_path}' is the same as the output '{output_path}'.")
-        exit(1)
-
-    # Deleting output file 
-    if os.path.exists(destination_path):
-        os.remove(destination_path)
-
-    # Copy the file
-    shutil.copy(source_path, destination_path)
-    if debug:
-        print(f"File '{os.path.basename(file_path)}' copied and renamed to '{os.path.basename(output_path)}' successfully.")
-
-    # Backing up main file
-    backup_main_file(args.main_file,args.no_main_backup)
-except FileNotFoundError as e:
-    error_message(f"{e}")
-    exit(1)
-except Exception as e:
-    error_message(e)
-    exit(1)
-
-if offset_to_add < 4 and offset_to_add > -4:
-    error_message(f"File size of '{file_to_add_path}' or add size '{add}' or subtract size '{subtract}' not adequate, has to at least be 4.")
-    exit(1)
-else:
-    offset_to_add = int(offset_to_add / 4)
+# Setting up / duplicating necessary files
+source_path, destination_path, file_to_add_path, file_to_add_path_temp, offset_to_add = setup_file_paths(file_path,output_path,args.main_file,args.no_main_backup,file_to_add_path,add,subtract,args.delete,args.debug,overwrite)
 
 # Making sure first_pointer is set
-if first_pointer == "-1":
-    first_pointer = find_first_pointer_original_character(file_path)
-    if debug:
-        print(f"First pointer in {os.path.basename(file_path)} set to {first_pointer}")
+first_pointer = get_first_pointer_original_character(file_path,first_pointer,args.debug)
 
 # If first_pointer is still -1 then something went wrong
 if first_pointer == "-1":

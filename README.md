@@ -3,6 +3,8 @@
 # SSB64 Model Appender
 Converts binary model pointers from RAM usage to ROM usage, and/or can append it to another file while updating pointers. <br>
 
+This functionality extends to things like trimming F3DEX2 model files (removing duplicate palettes, textures, vertices), or deleting/adding whatever data you want. <br>
+
 (Especially great if you use [Model2F3DEX-SSB](http://n64vault.com/ssb-tools:model2f3dex-ssb))
 
 This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhThomas/smashremix/releases/tag/Latest)
@@ -33,6 +35,7 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | Change texture palette: | `python ssb_binary_model_adder.py -file 1557_isaac -folder_to_add folder_of_parts -costume DE0000000E000000`|
 | Add parts that use original character data (give the RAM offset of that character): | `python ssb_binary_model_adder.py -file 0152_boshi -folder_to_add folder_of_parts -original_character_offset 0x802ede10`|
 | Change pointer data that points within a range (can be used to help relocate data elsewhere): | `python ssb_binary_model_adder -file 1577.bin -offset 0x50D0-0x96C8 -subtract 0x50D0 -output 1577highpoly.bin`|
+| Remove extra data (like duplicate palettes, textures, vertices): | `python ssb_binary_model_remover -file 1577.bin -main_file 1576.bin -output 1577trim.bin`|
 
 ## Arguments
 | Argument | Description |
@@ -53,6 +56,9 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | -req_file | Specifies which pointers to update in main character file (-main_file) based on the txt req list, ex: '0FFE Dedede Character'. Will use first txt req file with 'Character' in the name if not set.|
 | -no_main | Prevents program from asking to continue without main character file.|
 | -no_main_backup | Prevents program from backing up main character file.|
+| -keep_extra_palettes | Keeps extra palettes when removing extra data.|
+| -keep_extra_textures | Keeps extra textures when removing extra data.|
+| -keep_extra_vertices | Keeps extra vertices when removing extra data.|
 | -debug | Prints debugging messages to output.|
 | -python | Python version or location to run python commands with.|
 | -overwrite | Forces overwrite, making output go to -file.|
