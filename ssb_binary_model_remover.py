@@ -617,5 +617,8 @@ if __name__ == "__main__":
     shutil.copy(destination_path_temp,destination_path)
     os.remove(destination_path_temp)
 
+    # Updating fro file
+    update_fro_file(destination_path,args.internal_file_resource_offset)
+
     # Overwrite if set
     overwrite_file(source_path,destination_path,args.overwrite)

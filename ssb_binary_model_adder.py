@@ -7,6 +7,7 @@
 #   *   fix formatting of this file
 #   *   repurpose find_last_pointer_original_character
 #   *   delete functions that are now duplicated in ssb_binary_model_functions and make sure it still works
+#   *   move args.delete to ssb_binary_model_remover.py
 
 # Copyright (C) 2025 Thomas Rader
 
@@ -16,11 +17,14 @@ import os
 import subprocess
 import binascii
 import re
+import difflib
+import traceback
 from inspect import currentframe, getframeinfo
 from ssb_binary_model_arguments import args
-from ssb_binary_model_main import update_main_pointer_data
+from ssb_binary_model_main import update_main_pointer_data, req_file_check
 from ssb_binary_model_adder_folder import add_files
-from ssb_binary_model_functions import remove_hex_from_range, backup_main_file, check_for_main, get_first_pointer_original_character, setup_file_paths
+from ssb_binary_model_functions import remove_hex_from_range, check_for_main, get_first_pointer_original_character, setup_file_paths, get_data, find_pattern, get_last_pointer_info, get_common_parts, target, part_desc_bit_mask, count_costumes, replace_cost_anim, pad_part_color_values, part_type_weighted_list, list_parts, get_part_pointer_append_location, pad_file, add_palette_array_pointers, populate_palette_array_pointer_info, update_fro_file, animation_split_regex
+from ssb_binary_model_characters import *
 
 file_path = args.file
 file_to_add_path = args.file_to_add
@@ -55,7 +59,12 @@ rdp_sync_regex = re.compile(r'E7000000')
 costume_regex = re.compile(r'DE0000000E[0-9]{6}')
 
 def error_message(e,cf=currentframe()):
-    print(f'File "{os.path.basename(getframeinfo(cf).filename)}", line {cf.f_lineno}, An error occurred: \n{e}\n')
+    try:
+        tb_frame = traceback.extract_tb(e.__traceback__)[-1]
+        line_no = tb_frame.lineno
+    except Exception as tb_frame_e:
+        line_no = cf.f_lineno
+    print(f'File "{os.path.basename(getframeinfo(cf).filename)}", line {line_no}, caught at line {cf.f_lineno}, An error occurred: \n{e}\n')
 
 def search_for_main(file_path):
     """
@@ -306,7 +315,7 @@ def find_last_pointer(file_path=file_path):
         data = read_hex_from_offset(file_path, reading_loc_hex, 8)
 
 # Finds first pointer based on first non zero data in file (used for full pointer conversion on original character file)
-def find_first_pointer_original_character(file_path=file_path,reading_loc="0x00"):
+def find_first_pointer_original_character(file_path=file_path,reading_loc="0x00",num_bytes=4):
     """
     Finds first pointer location in f3dex model file by looking for first non zero data.
 
@@ -320,7 +329,7 @@ def find_first_pointer_original_character(file_path=file_path,reading_loc="0x00"
     # Setting variables
     file_size = int(os.path.getsize(file_path))
     reading_loc_hex = hex(int(reading_loc, 16))
-    data = read_hex_from_offset(file_path, reading_loc_hex, 4)
+    data = read_hex_from_offset(file_path, reading_loc_hex, num_bytes)
     # Determining index values
     while 1:
         # Setting decimal value to make sure we don't read over file size
@@ -336,9 +345,9 @@ def find_first_pointer_original_character(file_path=file_path,reading_loc="0x00"
             return -1
         
         # Reading next 4 bytes
-        reading_loc = hex(int(reading_loc, 16) + 4)
+        reading_loc = hex(int(reading_loc, 16) + num_bytes)
         reading_loc_hex = hex(int(reading_loc,16))
-        data = read_hex_from_offset(file_path, reading_loc_hex, 4)
+        data = read_hex_from_offset(file_path, reading_loc_hex, num_bytes)
     return -1
 
 # Returns last pointer by following first non zero byte which is presumed to be a pointer
@@ -399,7 +408,111 @@ def find_last_pointer_original_character(file_path=file_path,ending_loc="0xFFFFF
         # Finding next pointer location
         next_location = hex(int(str(data[:4]).upper(),16) * 4)
         data = read_hex_from_offset(file_path, next_location, 4)
+
+        # print(f"{next_location}: {data}")
+        # Checking for error
+        if next_location == "0x0":
+            error_message(f"Location {next_location} not right, data = {data}")
+            exit(1)
     return -1
+
+def get_attribute_offset(main_file, req_file):
+    """
+    Returns attribute offset of a character based on req_file given, if none given
+    it finds first mention of character in txt file associated with main ala req_file_check.
+
+    Args:
+        main_file (str): Main file path.
+        req_file (str): Req name of the character for other files to call for.
+
+    Returns:
+        str: Attribute offset of current character.
+    """
+    # Checking main file
+    if main_file == "":
+        error_message("No attribute offset or main given when adding a part, can't do without. Exiting.")
+        exit(1)
+
+    # Getting req file for character name
+    # txt_file_path = os.path.splitext(main_file)[0] + ".txt"
+    # if not os.path.isfile(txt_file_path):
+    #     error_message(f"Text file not found {txt_file_path}.")
+    #     exit(1)
+    # args.req_file = req_file_check(txt_file_path,args.req_file)
+
+    # Finding closest matching name in attribute_offsets dict
+    matches = difflib.get_close_matches(req_file,attribute_offsets.keys(),n=1,cutoff=0.0)
+    if not matches:
+        error_message(f"No match found for attribute_offsets using {req_file}, exiting.")
+        exit(1)
+
+    # Printing debug for attribute_offset match
+    if args.debug:
+        print(f"match = {matches[0]}, attribute offset = {attribute_offsets.get(matches[0])}")
+
+    return attribute_offsets.get(matches[0])
+
+def check_for_internal_file_resource_offset(source_file, req_file):
+    """
+    Checks for fro (internal file resource offset) file, if none found it will find the closest matching name
+    from internal file resource offset and create a new fro file for the character with it.
+
+    Args:
+        source_file (str): File path.
+        req_file (str): Req name of the character for other files to call for.
+
+    Returns:
+        str: Internal file resource offset for the (in hexadecimal).
+    """
+    # Checking main file
+    if source_file == "":
+        error_message("No internal file resource offset or character file given when adding a part, can't do without. Exiting.")
+        exit(1)
+
+    # Finding closest matching name in internal_file_resource_offset dict
+    matches = difflib.get_close_matches(args.req_file,internal_file_resource_offset.keys(),n=1,cutoff=0.0)
+    if not matches:
+        error_message(f"No match found for attribute_offsets using {args.req_file}, exiting.")
+        exit(1)
+
+    # Getting internal file resource offset
+    ifro = internal_file_resource_offset.get(matches[0])
+
+    # Checking for fro file
+    fro_file_path = os.path.splitext(source_file)[0] + ".fro"
+    try:
+        if not os.path.isfile(fro_file_path):
+            print(f"Creating fro file {fro_file_path} with internal file resource offset of {ifro}.")
+            with open(fro_file_path, "w") as file:
+                file.write(ifro)
+        else:
+            with open(fro_file_path, "r") as file:
+                ifro = file.readline()
+    except Exception as e:
+        error_message(e)    
+
+    # Printing debug for internal_file_resource_offset match
+    if args.debug:
+        print(f"match = {matches[0]}, match internal file resource offset = {internal_file_resource_offset.get(matches[0])}; returning internal file resource offset = {ifro}")
+
+    return ifro
+
+def populate_req_file(main_file):
+    """
+    Finds req file based on first Character name required in main text file for requirements.
+
+    Args:
+        main_file (str): Main file for a character.
+
+    Returns:
+        str: Req file name for this character.
+    """
+    # Getting req file for character name
+    txt_file_path = os.path.splitext(main_file)[0] + ".txt"
+    if not os.path.isfile(txt_file_path):
+        error_message(f"Text file not found {txt_file_path}.")
+        exit(1)
+    return req_file_check(txt_file_path,args.req_file)
 
 # Checking if original_character_file_size is set
 if original_character_offset != "-1" and original_character_file_size == "-1":
@@ -407,7 +520,7 @@ if original_character_offset != "-1" and original_character_file_size == "-1":
     args.original_character_file_size = original_character_file_size
 
 # Checking arguments
-if file_to_add_path == "" and folder_to_add_path == "" and subtract == "" and add == "" and args.delete == "":
+if file_to_add_path == "" and folder_to_add_path == "" and subtract == "" and add == "" and args.delete == "" and args.add_part == "" and not args.list_parts:
     error_message(f"Error file_to_add is '{file_to_add_path}' and there's nothing to subtract/add, subtract = '{subtract}', nothing to delete, delete = '{args.delete}', nothing to do, exiting.")
     exit(1)
 if add != "" and subtract != "":
@@ -421,19 +534,33 @@ if palette_costume != "" and not (costume_regex.match(str(palette_costume).upper
 args.main_file = check_for_main(file_path,args.main_file,args.no_main)
 first_pointer_main = get_first_pointer_original_character(args.main_file,first_pointer_main,args.debug)
 
+# Checking for req name
+args.req_file = populate_req_file(args.main_file)
+
 # Folder code redirection
 if folder_to_add_path != "":
+    # Get the current working directory
+    current_directory = os.getcwd()
+    source_path = os.path.join(current_directory,args.file)
+    destination_path = os.path.join(current_directory,args.o)
+    args.internal_file_resource_offset = check_for_internal_file_resource_offset(destination_path,args.req_file)
+    args.internal_file_resource_offset = check_for_internal_file_resource_offset(source_path,args.req_file)
     add_files()
+    update_fro_file(destination_path,args.internal_file_resource_offset)
     exit(0)
 
 # Setting up / duplicating necessary files
 source_path, destination_path, file_to_add_path, file_to_add_path_temp, offset_to_add = setup_file_paths(file_path,output_path,args.main_file,args.no_main_backup,file_to_add_path,add,subtract,args.delete,args.debug,overwrite)
 
+# Checking for internal file resource offset (and checking for destination_path so we can easily see if it changes at the end of the program)
+args.internal_file_resource_offset = check_for_internal_file_resource_offset(destination_path,args.req_file)
+args.internal_file_resource_offset = check_for_internal_file_resource_offset(source_path,args.req_file)
+
 # Making sure first_pointer is set
 first_pointer = get_first_pointer_original_character(file_path,first_pointer,args.debug)
 
 # If first_pointer is still -1 then something went wrong
-if first_pointer == "-1":
+if first_pointer == -1:
     error_message(f"Error finding first pointer in {file_path}, first_pointer = {first_pointer}")
     exit(1)
 
@@ -543,7 +670,7 @@ def get_base_offset_ROM(file_path=file_path):
     return base_offset
 
 # Updating pointer data
-def update_pointer_data(file_path=file_path,destination_path=destination_path,hex_content=hex_content,current_location=current_location,hex_location_section=hex_location_section,offset_to_add=offset_to_add,num_bytes=num_bytes,pointers_overwritten=pointers_overwritten,force_offset=0,hex_location_range_section=65535):
+def update_pointer_data(file_path=file_path,destination_path=destination_path,hex_content=hex_content,current_location=current_location,hex_location_section=hex_location_section,offset_to_add=offset_to_add,num_bytes=num_bytes,pointers_overwritten=pointers_overwritten,force_offset=0,hex_location_range_section=65535,internal_file_resource=False):
     """
     Updates pointers in a file for ROM usage based on offset and amount given. (Finds pointers based on previous pointer location) 
 
@@ -557,11 +684,29 @@ def update_pointer_data(file_path=file_path,destination_path=destination_path,he
         num_bytes (int): How many bytes we read when reading binary data.
         pointers_overwritten (int): Keeps track of how many pointers we've overwritten.
         force_offset(int): Used mainly for the file we're adding to the base file; overrules hex_location_section and always adds whatever value in offset_to_add to every pointer encountered. (also used for adding pointer difference)
-        hex_location_range_section (int): if a pointer is less than this then we update it.
+        hex_location_range_section (int): If a pointer is less than this then we update it.
+        internal_file_resource (bool): If looking for internal file resource pointers set this to True.
 
     Returns:
         None
     """
+    # Setting variables
+    if hex_content == -1:
+        hex_content = read_hex_from_offset(file_path, current_location, num_bytes)
+
+    # Loop with internal file resource
+    if not internal_file_resource:
+        update_pointer_data(file_path,destination_path,-1,args.internal_file_resource_offset,hex_location_section,offset_to_add,num_bytes,pointers_overwritten,0,hex_location_range_section,True)
+
+    # Making sure internal file resource offset is set
+    if internal_file_resource and (args.internal_file_resource_offset.lower() == "0x3fffc" or int(args.internal_file_resource_offset,16) == 0):
+        return
+
+    # Updating internal file resource offset
+    if internal_file_resource:
+        ifro_int = int(int(args.internal_file_resource_offset,16)/4)
+        if ifro_int >= hex_location_section and ifro_int <= hex_location_range_section:
+            args.internal_file_resource_offset = hex((ifro_int + offset_to_add) * 4)
     
     # Debug printing
     print(f"Updating pointers in {os.path.basename(file_path)} into output {os.path.basename(destination_path)}:")
@@ -587,8 +732,10 @@ def update_pointer_data(file_path=file_path,destination_path=destination_path,he
             new_upper_offset_padded = '{:04x}'.format(int(new_upper_offset)) # 0000 byte format
         if hex_content_lower_offset >= hex_location_section and hex_content_lower_offset <= hex_location_range_section:
             # print(f"Lower hexadecimal content is bigger")
-            new_lower_offset = hex_content_lower_offset + offset_to_add
-            new_lower_offset_padded = '{:04x}'.format(int(new_lower_offset)) # 0000 byte format
+            # Don't update if internal file resource
+            if not internal_file_resource:
+                new_lower_offset = hex_content_lower_offset + offset_to_add
+                new_lower_offset_padded = '{:04x}'.format(int(new_lower_offset)) # 0000 byte format
 
         # Force offset change when using file_to_add (if we're looking at that and not the base file)
         if force_offset != 0:
@@ -620,7 +767,8 @@ def update_pointer_data(file_path=file_path,destination_path=destination_path,he
                     print(f"Error, {new_upper_offset_padded} {new_lower_offset_padded} > 0xFFFFFFFF")
                 # Changing byte
                 else:
-                    print(f"{current_location}: changing {hex_content} to {new_byte_to_write}\n")
+                    if args.debug:
+                        print(f"{current_location}: changing {hex_content} to {new_byte_to_write}\n")
                     write_hex_from_offset(destination_path,current_location,new_byte_to_write)
                     pointers_overwritten = pointers_overwritten + 1
 
@@ -664,7 +812,7 @@ if args.delete:
         new_pointer_location = hex(int(hanging_pointers,16) - (int(ending_range,16) - int(beginning_range,16)))
 
         # Updating pointer data
-        update_pointer_data(file_path,destination_path,hex_content,current_location,hex_location_section,offset_to_add,num_bytes,pointers_overwritten)
+        update_pointer_data(file_path,destination_path,-1,first_pointer,hex_location_section,offset_to_add,num_bytes,pointers_overwritten)
         
         # Updating main character file pointers
         if args.main_file != "":
@@ -689,8 +837,451 @@ if args.delete:
         error_message(e)
         exit(1)
 
+def append_part_pointer(source_path,destination_path,main_file,first_pointer_main,first_pointer_character,part_number_loc_beg,part_number_loc,end_command="0000000000000000",odd_parts_amount=True,last_part=True,pointers_str="",pointers_overwritten=0,hex_location_range_section=65535):
+    """
+    Appends a part pointer to the appropriate spot within a character file while updating pointers.
+
+    Args:
+        file_path (str): Source file (character file).
+        destination_path (str): Output that the changes go to.
+        main_file (str): Main file.
+        first_pointer_main (str): First pointer in main file.
+        first_pointer_character (str): First pointer in character file.
+        part_number_loc_beg (str): Beginning of part pointers (in hexadecimal).
+        part_number_loc (str): Where to put the pointer (in hexadecimal).
+        end_command (str): Pattern to determine end of pointers, 0000000000000000 for material and 00000000 for animation
+        pointer_str (str): String of all pointers
+        pointers_overwritten (int): Keeps track of how many pointers we've overwritten.
+        hex_location_range_section (int): if a pointer is less than this then we update it.
+
+    Returns:
+        None
+    """
+    # Setting variables
+    part_number_loc_content = read_hex_from_offset(source_path,part_number_loc,num_bytes=4)
+    if part_number_loc_content[:4] == "0000":
+        part_number_loc = hex(int(part_number_loc,16) - 4)
+        part_number_loc_content = read_hex_from_offset(source_path,part_number_loc,num_bytes=4)
+
+    # Finding hanging pointers
+    last_pointer = '{:04x}'.format(int(part_number_loc,16))
+    current_pointer = '{:04x}'.format(int(part_number_loc,16) + 4)
+    next_pointer = '{:04x}'.format((int(part_number_loc_content[:4],16) * 4) + 4)
+    current_pointer_sec = '{:04x}'.format(int(int(current_pointer,16)/4))
+    next_pointer_sec = '{:04x}'.format(int(int(next_pointer,16)/4))
+    end_of_file_hex_section = '{:04x}'.format(int((os.path.getsize(destination_path) + 4) / 4))
+
+    # Setting up location variables to add data
+    hex_location_section = int((int(part_number_loc, 16) + 4 ) / 4)
+    offset_to_add = 1
+
+    # Debug print for pointer locations
+    if args.debug:
+        print(f"part_number_loc = {part_number_loc} part_number_loc_content = {part_number_loc_content}")
+        print(f"next pointer = {next_pointer} last pointer = {last_pointer} current_pointer = {current_pointer}")
+        print(f"current_pointer_sec = {current_pointer_sec} next_pointer_sec = {next_pointer_sec}")
+
+    # Updating base file pointers
+    update_pointer_data(destination_path,destination_path,-1,first_pointer_character,hex_location_section,offset_to_add,4,pointers_overwritten,0,hex_location_range_section)
+    # Updating main character file pointers
+    if args.main_file != "":
+        update_main_pointer_data(main_file,main_file,first_pointer_main,hex_location_section,offset_to_add,args.req_file,4,pointers_overwritten,0,hex_location_range_section,overwrite=True)
+
+    # Updating hanging pointers
+    write_hex_from_offset(destination_path,last_pointer,current_pointer_sec)
+    append_hex_from_offset(destination_path,current_pointer,bytes.fromhex(next_pointer_sec+end_of_file_hex_section))
+    
+    # If this is the last part and there's an odd amount of parts being added, we should add a buffer 00000000 to properly space the file.
+    if odd_parts_amount and last_part:
+        # Updating out data pointer that we just set (not needed because we update below)
+        # end_of_file_hex_section = '{:04x}'.format(int((os.path.getsize(destination_path) + 4) / 4))
+        # write_hex_from_offset(destination_path,current_pointer,next_pointer_sec+end_of_file_hex_section)
+
+        # Setting up pointers to update
+        new_part_pad = int(part_number_loc_beg,16) + 4          # 4 for new part we added
+        new_part_pad = new_part_pad + int(len(pointers_str)/2)  # adding part pointer string to go to end
+        hex_location_section = int(new_part_pad / 4)            # Changing this for pointers (pointing right before what we're about to append)
+
+        # Debug statement for part padding info
+        if args.debug:
+            print(f"part_number_loc_beg = {part_number_loc_beg} new_part_pad = {hex(new_part_pad)} hex_loc_to_update_pointers {hex(hex_location_section*4)}")
+            
+        # Updating base file pointers
+        update_pointer_data(destination_path,destination_path,-1,first_pointer_character,hex_location_section,offset_to_add,num_bytes,pointers_overwritten,0,hex_location_range_section)
+        # Updating main character file pointers
+        if args.main_file != "":
+            update_main_pointer_data(args.main_file,args.main_file,first_pointer_main,hex_location_section,offset_to_add,args.req_file,num_bytes,pointers_overwritten,0,hex_location_range_section,overwrite=True)
+
+        # Appending the 00000000 data
+        # append_hex_from_offset(destination_path,end_part_pointers_loc,bytes.fromhex("00000000"))
+        append_hex_from_offset(destination_path,hex(new_part_pad),bytes.fromhex("00000000"))
+
+# Adding a part if set
+# get part list -> get costume amount -> parse argument -> match part / format argument (set up all data / insert prim/diff colors) ->
+# update image list (anything that will affect pointers we're adding) -> get material/animation pointers/data ->
+# add material animation data (pad) -> add material data -> update pointers in material data ->
+# add palette/array pointers (pad) -> add palette/array data (pad)
+# if args.add_part != "" or args.list_parts:
+def modify_parts():
+    """
+    Modifies or lists part info from a character file.
+
+    Args:
+        None
+
+    Returns:
+        None
+    """
+    # Getting all parts, ripping them from current file
+    print("Getting parts...")
+
+    # Setting variables
+    parts_to_add = []
+    
+    # Finding attribute offset
+    if args.attribute_offset == "":
+        args.attribute_offset = get_attribute_offset(args.main_file,args.req_file)
+    
+    # Getting common parts (material/animation pointers/data)
+    material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer = get_common_parts(destination_path,args.main_file,args.attribute_offset)
+
+    # Splitting common parts into lists
+    material_pointers_str_trim = material_pointers_str.replace("00000000","")
+    material_pointers_str_split = [material_pointers_str_trim[ptr_str:ptr_str+8] for ptr_str in range(0, len(material_pointers_str_trim), 8)]
+    animation_pointers_str_split = [animation_pointers_str[ptr_str:ptr_str+8] for ptr_str in range(0, len(animation_pointers_str), 8)]
+
+    # Debug statement for material/animation pointers as well as high poly / low poly locations
+    if args.debug:
+        print(f"material_pointers_str = {material_pointers_str} animation_pointers_str = {animation_pointers_str}\nhp_pointer = {hp_pointer} lp_pointer = {lp_pointer}")
+
+    # Creating parts list
+    part_full_info_list = [] # list of [material_pointer,animation_pointer,material_data,animation_data,tuple[prim,diff,palette,array]]
+    for ptr_iter,ptr_str in enumerate(material_pointers_str_split):
+        part_full_info_list_ele = []
+        part_full_info_list_ele.append(target(material_pointers_str_split[ptr_iter]))   # material pointer
+        part_full_info_list_ele.append(target(animation_pointers_str_split[ptr_iter]))  # animation pointer
+        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))) # material data
+        anim_amount = find_pattern(destination_path,target(animation_pointers_str_split[ptr_iter]),animation_split_regex)                   # animation data amount to find animation data with
+        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(animation_pointers_str_split[ptr_iter]),int(anim_amount[0],16)-int(target(animation_pointers_str_split[ptr_iter]),16)+8)) # animation data
+
+        # Getting part info
+        part_description = read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))[96:100] # 0x30-0x34 in part for command info
+        part_info_desc = part_desc_bit_mask(part_description)
+        part_full_info_list_ele.append(part_info_desc)
+
+        part_full_info_list.append(part_full_info_list_ele)
+
+    # Listing parts
+    if args.list_parts:
+        list_parts(part_full_info_list)
+        exit(0)
+
+    # Looking for costume amount through animation data in parts list
+    costume_amount = 0
+    for looking_for_costume in part_full_info_list:
+        costume_amount = count_costumes(looking_for_costume[3])
+        if costume_amount != 0:
+            print(f'Costume amount ({costume_amount}) found in {looking_for_costume[3]}')
+            break
+    
+    # Parsing and formatting the argument
+    parts_arg_list = args.add_part.split(',')
+    for part in parts_arg_list:
+        num = part.split(':')[0]
+        type = part.split(':')[1]
+        prim_value = [False,"",-1]; diff_value = [False,"",-1]; palette_value = [False,"",-1]; array_value = [False,"",-1]
+
+        # Going through argument past index to populate part exisiting, values, & order (may not need order now that we split value with part)
+        type_arg_split = type.split('-')
+        for types_in_arg_iter,types_in_arg in enumerate(type_arg_split):
+            if 'prim' in types_in_arg.lower() or 'primitive' in types_in_arg.lower():
+                prim_value = [True,type_arg_split[types_in_arg_iter+1],types_in_arg_iter]
+            if 'diff' in types_in_arg.lower() or 'diffused' in types_in_arg.lower():
+                diff_value = [True,type_arg_split[types_in_arg_iter+1],types_in_arg_iter]
+            if 'palette' in types_in_arg.lower():
+                palette_value = [True,type_arg_split[types_in_arg_iter+1],types_in_arg_iter]
+            if 'array' in types_in_arg.lower():
+                array_value = [True,type_arg_split[types_in_arg_iter+1],types_in_arg_iter]
+        
+        # Printing argument given
+        print(f"Part arguments given: prim_value = {prim_value} diff_value = {diff_value} palette_value = {palette_value} array_value = {array_value}")
+
+        # Determing type based on types available and using a weighted list where importance goes array,palette,prim,diff
+        type_change_check = [prim_value[0],diff_value[0],palette_value[0],array_value[0]]
+        type_material, type_anim, type = part_type_weighted_list(part_full_info_list,prim_value[0],diff_value[0],palette_value[0],array_value[0])
+        # print(f"type = {type}\nmaterial = {type_material}\nanim = {type_anim}")
+
+        # Checking if part type has changed and removing values, if so make sure to continue
+        if type_change_check != type:
+            check_to_continue = False # If anything is changed but lighting than we need to ask the user if they want to continue adding this part
+            removed_value_string = "\nAny removed values should be given a different part type if important, check with the character you're working with and try to match what you need with a part that already has those settings (prim,diff,palette,array). Use command -list_parts to get a list of parts with info."
+            print(f"Could not use type given (prim,diff,palette,array), type given is {type_change_check} changed to {type}, changing...\n")
+            if type_change_check[0] != type[0]:
+                if type_change_check[0]:
+                    print(f"REMOVED primitive values given.\n{removed_value_string}")
+                    prim_value = [False,"",-1]
+                check_to_continue = True
+            if type_change_check[1] != type[1]:
+                if type_change_check[1]:
+                    print(f"REMOVED light values given.\n{removed_value_string}")
+                    diff_value = [False,"",-1]
+                    check_to_continue = True # only check if lighting was removed
+            if type_change_check[2] != type[2]:
+                if type_change_check[2]:
+                    print(f"REMOVED palette values given.\n{removed_value_string}")
+                    palette_value = [False,"",-1]
+                check_to_continue = True
+            if type_change_check[3] != type[3]:
+                if type_change_check[3]:
+                    print(f"REMOVED array values given.\n{removed_value_string}")
+                    array_value = [False,"",-1]
+                check_to_continue = True
+            print(f"\nCouldn't match the part to be added with parts in the character file (if it's primitive,light,palette,array). Check with the character you're working with and try to match what you need with a part that already has those settings (prim,diff,palette,array). Use command -list_parts to get a list of parts with info.\n")
+
+            # Asking user if they want to continue
+            if check_to_continue:
+                continue_adding_part = input("Would you like to continue adding the part? Any missing or removed color values will be duplicated from other part data or filled with 0s. Y/N\n")
+                if continue_adding_part.upper() != 'Y':
+                    exit(0)
+            
+        # Insert prim/lights into our material/anim data
+        if prim_value[0] or diff_value[0]:
+            print("Inserting prim/diff...")
+            # print(f"type_material = {type_material}\ntype_anim = {type_anim}")
+
+            # Padding with 0s
+            if prim_value[0]:
+                prim_value[1] = pad_part_color_values(prim_value[1],8,costume_amount)
+            if diff_value[0]:
+                diff_value[1] = pad_part_color_values(diff_value[1],16,costume_amount)
+
+            # Replacing material and material animation script
+            if prim_value[0]:
+                type_material = type_material[0:int("0x0050",16)*2]+prim_value[1][:8]+type_material[int("0x0050",16)*2+8:len(type_material)]
+            if diff_value[0]:
+                type_material = type_material[0:int("0x0060",16)*2]+diff_value[1][:8]+type_material[int("0x0060",16)*2+8:len(type_material)]
+                type_material = type_material[0:int("0x0064",16)*2]+diff_value[1][8:16]+type_material[int("0x0064",16)*2+8:len(type_material)]
+            type_anim = replace_cost_anim(type_anim,prim_value[1],diff_value[1])
+            # print(f"type_material = {type_material}\ntype_anim = {type_anim}")
+
+        # Determining size of data we need to insert (palettes/textures)
+        # TODO: Change how we determine size of textures
+        # TODO: Change how we find array texture amount when palette isn't set
+        palette_size_amount = 0     # size of entire palette data
+        array_size_amount = 0       # size of entire array data
+        array_pointer_amount = 0    # total amount of array pointers (including blank ones [00000000])
+        palette_pointer_amount = 0  # total amount of palette pointers (including blank ones [00000000])
+        array_amount = 0            # actual amount of array pointers that point to data and aren't 0s
+        palette_amount = 0          # actual amount of palette pointers that point to data and aren't 0s
+        array_data_size = 0         # size of textures
+        palette_texture_count = []  # list of which palette pointers are filled (for palette/array parts)
+        array_texture_count = []    # list of which array pointers are filled
+
+        # Splitting based on if array/palette or both
+        if type[2] and type[3]: # if palette and array
+            palette_type_index = type_material[92:96]       # palette pointer
+            array_type_index = type_material[12:16]         # array pointer
+            array_pointer_amount = abs(int(array_type_index,16)-int(palette_type_index,16))
+            palette_pointer_amount = array_pointer_amount
+            palette_amount = array_pointer_amount
+            array_amount = array_pointer_amount
+            empty_catch = 0
+
+            # Going through part arrays to find out how much data there is
+            array_texture_count,array_amount,array_size_amount,array_data_size = populate_palette_array_pointer_info(destination_path,array_type_index,array_pointer_amount,False)
+
+            # Going through part palettes to find out how much data there is
+            palette_texture_count,palette_amount,palette_size_amount,empty_catch = populate_palette_array_pointer_info(destination_path,palette_type_index,array_pointer_amount,True)
+
+        # Splitting argument if palette
+        elif type[2]: # if palette
+            palette_size_amount = int("0x0028",16) * costume_amount
+            palette_pointer_amount = costume_amount
+            for p_i in range(costume_amount):
+                palette_texture_count.append(1)
+
+        # Splitting argument if array
+        elif type[3]: # if array
+            # Going to next pointer and seeing distance between to determine array amount
+            array_type_index = type_material[12:16]
+            next_pointer_index = hex(int(type_material[8:12],16) * 4)
+            next_pointer_index = read_hex_from_offset(destination_path,next_pointer_index,4)
+            array_pointer_amount = abs(int(array_type_index,16)-int(next_pointer_index[4:8],16))
+
+            # Going through array indexes
+            array_texture_count,array_amount,array_size_amount,array_data_size = populate_palette_array_pointer_info(destination_path,array_type_index,array_pointer_amount,False)
+
+        # Padding array/palette argument
+        if type[2]: # if palette
+            if array_pointer_amount == 0:
+                palette_value[1] = pad_part_color_values(palette_value[1],80,costume_amount)
+            else:
+                palette_value[1] = pad_part_color_values(palette_value[1],80,palette_amount)
+        if type[3]: # if array
+            array_value[1] = pad_part_color_values(array_value[1],array_data_size*2+16,array_amount) # 16 for '00000000 00000000' between textures
+
+        # Adding formatted data
+        data_to_add = palette_value[1]+array_value[1]
+        #                    0   1             2         3           4                   5                      6                    7               8                     9                    
+        parts_to_add.append([num,type_material,type_anim,data_to_add,palette_size_amount,palette_pointer_amount,array_pointer_amount,array_data_size,palette_texture_count,array_texture_count])
+
+        # Printing out part breakdown
+        print(f"Part conversion breakdown: {[num,type_material,type_anim,data_to_add,palette_size_amount,palette_pointer_amount,array_pointer_amount,array_data_size,palette_texture_count,array_texture_count]}")
+    odd_parts_amount = len(parts_to_add) % 2 != 0 # Using this to space file properly if we add odd amount
+
+    # Finding first part location
+    first_part_loc = material_pointers
+    first_part_loc_d = read_hex_from_offset(file_path,first_part_loc,num_bytes)
+    first_part_loc_d = hex(int(first_part_loc_d[-4:],16) * 4) # pointer to first part
+    
+    # Debug printing first part
+    if args.debug:
+        print(f"First part should be at: {first_part_loc_d}")
+
+    # Going through parts we're going to add
+    # parts_to_add (list of int,str,str,str,int,int,int,str,list of int,list of int,int,int): 
+    # 0: (list of int) part to add to, 1: (str) material data, 2: (str) animation data, 3: (str) palette+array data, 
+    # 4: (int) palette length, 5: (int) total palette amount, 6: (int) total array amount, 7: (int) size of textures in image in hex,
+    # 8: (list of int) which palette pointers are 00000000s, 9: (list of int) which array pointers are 00000000s
+    for part_iter,part in enumerate(parts_to_add):
+
+        # Setting boolean if this is last part
+        last_part = (part_iter == len(parts_to_add) - 1)
+
+        # Getting how many images are in every part
+        images_amount_list = []
+        material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_loc,lp_loc = get_common_parts(destination_path,args.main_file,args.attribute_offset)
+        # material_split_regex = r'0{8,12}(?!.*0{8})'
+        material_pointers_split = material_pointers_str.split("00000000")
+        for material_iter,material_point in enumerate(material_pointers_split):
+            # Since each image has a pointer in each part, we can divide by 8 since a pointer has 8 characters
+            material_amount = int(len(material_point)/8)
+            images_amount_list.append(material_amount)
+
+            # Debug statement for how many images each part has
+            if args.debug:
+                print(f"Material {material_iter} has {material_amount} images, material pointer data = {material_point}")
+
+        # Getting number and index (also get data if replacing)
+        try:
+            part_number = int(part[0].split("-")[0])
+            part_index = int(part[0].split("-")[1])
+        except IndexError as e:
+            part_number = int(part[0])
+            part_index = -1
+
+        # Debug print statement for part numbers
+        if args.debug:
+            print(f"part number = {part_number} part index = {part_index} part = {part}")
+
+        # Finding material/animation pointer locations to add to
+        first_part_loc = material_pointers
+        part_number_loc = int(first_part_loc,16)
+        part_anim_loc = int(animation_pointers,16)
+        
+        # Go through list and add amount to find our part number location
+        part_number_loc = get_part_pointer_append_location(destination_path,part_number,part_index,images_amount_list,first_part_loc,True)
+
+        # Going through all images to find where to put the animation pointer
+        part_anim_loc = get_part_pointer_append_location(destination_path,part_number,part_index,images_amount_list,hex(part_anim_loc),False)
+
+        # Printing out where we're adding the pointers for the material and animation parts
+        print(f"Adding material pointer at: \t\t{part_number_loc} (part_number_loc)")
+        print(f"Adding material animation pointer at: \t{part_anim_loc} (part_anim_loc)")
+
+        # Set modify_type from argument based on adding or removing a part, just adding for now
+        modify_type = "add"
+
+        # Adding data
+        if modify_type[:3] == "add":
+            # Adding animation pointers
+            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,animation_pointers,part_anim_loc,"00000000",odd_parts_amount,last_part,animation_pointers_str,pointers_overwritten,hex_location_range_section)
+            
+            # ADDING ANIMATION (I'm not convinced this is even needed; adding pointers and pointing them to existing data should be fine)
+            end_of_file_hex = hex(os.path.getsize(destination_path))
+            if modify_type == "add":
+                print(f"Writing {part[2]} to {destination_path}")
+                append_hex_from_offset(destination_path,end_of_file_hex,bytes.fromhex(part[2]))
+
+                # Padding with 00000000
+                if len(part[2]) % 16 != 0:  # it doesn't end in 0x08 bytes
+                    append_hex_from_offset(destination_path,hex(int(end_of_file_hex,16)+int(len(part[2])/2)), bytes.fromhex("00000000"))
+                    
+            # AT THIS POINT THE PART MATERIAL ANIMATION SHOULD BE ADDED
+
+            # Adding pointer part
+            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,first_part_loc,part_number_loc,"0000000000000000",odd_parts_amount,last_part,material_pointers_str,pointers_overwritten,hex_location_range_section)
+
+            # Adding new part data
+            end_of_file_hex, last_pointer_eof, last_pointer_eof_read = get_last_pointer_info(destination_path)
+            pointer_to_copy = last_pointer_eof_read[:4]
+            palette_pointer_place = os.path.getsize(destination_path) + int(88/2) # 0x2c
+            palette_pointer_place_hex = '{:04x}'.format(int(palette_pointer_place/4))
+            array_pointer_place = os.path.getsize(destination_path) + int(8/2) # 0x04
+            array_pointer_place_hex = '{:04x}'.format(int(array_pointer_place/4))
+
+            # Debug print for where we're adding the part data
+            if args.debug:
+                print(f"Putting part material data at {end_of_file_hex} last_pointer_eof = {last_pointer_eof} last_pointer_eof_read = {last_pointer_eof_read} palette_pointer_place = {hex(palette_pointer_place)}")
+
+            # Appending the part material data
+            append_hex_from_offset(destination_path,end_of_file_hex,bytes.fromhex(part[1]))
+
+            # Getting end of file for where to point part data to next
+            end_of_file_hex = hex(os.path.getsize(destination_path))
+            end_of_file_hex_section = '{:04x}'.format(int(int(end_of_file_hex,16)/4))
+
+            # Setting if palette/array set so we can update pointers appropriately
+            palette_set = part[4] > 0
+            array_set = len(part[3]) != 0 and part[4] != int(len(part[3]) / 2)
+
+            # Updating pointers, if modify_type == "add array" then we need to update 2 pointers in the part
+            # Also may need to change how we find the pointers (palette_pointer_place) if other models have problems
+            # if modify_type == "add palette":
+            if array_set and palette_set:
+                end_of_file_hex_array_pointer_section = '{:04x}'.format(int((int(end_of_file_hex,16) + (part[5]*4))/4)) # adding palette pointers size to end of file for array location
+                write_hex_from_offset(destination_path,last_pointer_eof,array_pointer_place_hex+last_pointer_eof_read[-4:])
+                write_hex_from_offset(destination_path,hex(array_pointer_place),palette_pointer_place_hex+end_of_file_hex_array_pointer_section)
+                write_hex_from_offset(destination_path,hex(palette_pointer_place),pointer_to_copy+end_of_file_hex_section)
+            elif palette_set:
+                write_hex_from_offset(destination_path,last_pointer_eof,palette_pointer_place_hex+last_pointer_eof_read[-4:])
+                write_hex_from_offset(destination_path,hex(palette_pointer_place),pointer_to_copy+end_of_file_hex_section)
+            elif array_set:
+                write_hex_from_offset(destination_path,last_pointer_eof,array_pointer_place_hex+last_pointer_eof_read[-4:])
+                write_hex_from_offset(destination_path,hex(array_pointer_place),pointer_to_copy+end_of_file_hex_section)
+
+            # AT THIS POINT THE PART MATERIAL SHOULD BE ADDED
+
+            # Setting up for new part pointers
+            padding_buffer = 1 if (part[5]+part[6]) % 2 != 0 else 0 # use this to add padding buffer for pointers
+
+            # Adding new part palette pointers
+            if palette_set:
+                add_palette_array_pointers(destination_path,part[5],part[8],int(80/2),(4*part[6]),padding_buffer)
+
+            # Adding new part array pointers
+            if array_set:
+                add_palette_array_pointers(destination_path,part[6],part[9],(part[7]+8),part[4],padding_buffer)
+
+            # Padding with 00000000
+            pad_file(destination_path, "00000000")
+
+            # Appending palette/array data
+            end_of_file_hex = hex(os.path.getsize(destination_path))
+            print(f"Writing {part[3]} to {destination_path}")
+            append_hex_from_offset(destination_path,end_of_file_hex,bytes.fromhex(part[3]))
+
+    # Padding end of file with 0000000000000000
+    pad_file(destination_path, "0000000000000000")
+
+    # need to reupdate hex_location_section and offset_to_add
+
+# Printing list if set
+if args.list_parts:
+    modify_parts()
+
 # Updating base file pointers
-update_pointer_data(file_path,destination_path,hex_content,current_location,hex_location_section,offset_to_add,num_bytes,pointers_overwritten,0,hex_location_range_section)
+update_pointer_data(file_path,destination_path,-1,first_pointer,hex_location_section,offset_to_add,num_bytes,pointers_overwritten,0,hex_location_range_section)
 
 # Updating main character file pointers
 if args.main_file != "":
@@ -780,7 +1371,7 @@ if file_to_add_path != "":
                 print(f"file_to_add: base_offset   = {fta_base_offset} pointer_difference = \t{fta_pointer_difference}")
 
             # Applying offset to pointers
-            update_pointer_data(file_to_add_path,file_to_add_path_temp,hex_content,current_location,hex_location_section,fta_base_offset_difference,num_bytes,pointers_overwritten,force_offset=fta_pointer_difference,hex_location_range_section=hex_location_range_section)
+            update_pointer_data(file_to_add_path,file_to_add_path_temp,-1,current_location,hex_location_section,fta_base_offset_difference,num_bytes,pointers_overwritten,force_offset=fta_pointer_difference,hex_location_range_section=hex_location_range_section)
             
             # Updating main file pointers if we're not appending file to end of character file
             if args.main_file != "" and int(hex_location,16) < os.path.getsize(file_path):
@@ -804,6 +1395,13 @@ if file_to_add_path != "":
         error_message(e.stderr)
     except Exception as e:
         error_message(e)
+
+# Modifying part data
+if args.add_part != "" or args.list_parts:
+    modify_parts()
+
+# Updating fro (internal file resource offset) file
+update_fro_file(destination_path,args.internal_file_resource_offset)
 
 # Overwriting if set
 overwrite_file(source_path,destination_path)

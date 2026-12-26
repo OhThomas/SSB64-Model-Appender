@@ -3,7 +3,7 @@
 # SSB64 Model Appender
 Converts binary model pointers from RAM usage to ROM usage, and/or can append it to another file while updating pointers. <br>
 
-This functionality extends to things like trimming F3DEX2 model files (removing duplicate palettes, textures, vertices), or deleting/adding whatever data you want. <br>
+This functionality extends to things like trimming F3DEX2 model files (removing duplicate palettes/textures/vertices), updating main file pointers alongside a character model file, adding part data for additional coloring/palettes/animations, or deleting/adding whatever data you want. <br>
 
 (Especially great if you use [Model2F3DEX-SSB](http://n64vault.com/ssb-tools:model2f3dex-ssb))
 
@@ -34,8 +34,10 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | Append a folder of parts to a model: | `python ssb_binary_model_adder.py -file 1557_isaac -folder_to_add folder_of_parts`|
 | Change texture palette: | `python ssb_binary_model_adder.py -file 1557_isaac -folder_to_add folder_of_parts -costume DE0000000E000000`|
 | Add parts that use original character data (give the RAM offset of that character): | `python ssb_binary_model_adder.py -file 0152_boshi -folder_to_add folder_of_parts -original_character_offset 0x802ede10`|
-| Change pointer data that points within a range (can be used to help relocate data elsewhere): | `python ssb_binary_model_adder -file 1577.bin -offset 0x50D0-0x96C8 -subtract 0x50D0 -output 1577highpoly.bin`|
-| Remove extra data (like duplicate palettes, textures, vertices): | `python ssb_binary_model_remover -file 1577.bin -main_file 1576.bin -output 1577trim.bin`|
+| Change pointer data that points within a range (can be used to help relocate data elsewhere): | `python ssb_binary_model_adder.py -file 1577.bin -offset 0x50D0-0x96C8 -subtract 0x50D0 -output 1577highpoly.bin`|
+| Remove extra data (like duplicate palettes, textures, vertices): | `python ssb_binary_model_remover.py -file 1577.bin -main_file 1576.bin -output 1577trim.bin`|
+| List part data information: | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -list_parts`|
+| Add part data (to add coloring, palettes, or images [for texture animations] to a part) (low poly addition soon): | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -add_part 7:palette-FFFFFFFF -output 1577newpart.bin`|
 
 ## Arguments
 | Argument | Description |
@@ -59,6 +61,10 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | -keep_extra_palettes | Keeps extra palettes when removing extra data.|
 | -keep_extra_textures | Keeps extra textures when removing extra data.|
 | -keep_extra_vertices | Keeps extra vertices when removing extra data.|
+| -add_part | Adds a part with given types (prim,diff,array,palette) to the part number given (part:type-value-type-value seperated by commas, ex: '0:palette-FFFFFFFF-array-FFFFFFFF,12-0:prim-FF0000FF,14-4-prim-FF0000FF-diff-FFFFFF0022222200-array-44444444') [any missing values will be filled with 0, or duplicates of the given string] (currently just appending to end of part, index coming soon).|
+| -attribute_offset | Attribute offset for character (if non given, it will find based on first character name in req file for main).|
+| -internal_file_resource_offset | Internal file resource offset for character (if non given, it will find based on first character name in req file for main).|
+| -list_parts | Prints part data from character file (you must supply main file).|
 | -debug | Prints debugging messages to output.|
 | -python | Python version or location to run python commands with.|
 | -overwrite | Forces overwrite, making output go to -file.|

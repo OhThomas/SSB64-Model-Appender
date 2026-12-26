@@ -30,6 +30,26 @@ def find_first_character_main(file_path):
                 return line.replace('\n','')
         return ""
 
+def req_file_check(txt_file_path,req_file):
+    """
+    Searches and returns name to update req file with based on first name with Character in it in req list.
+
+    Args:
+        txt_file_path (str): Main req file.
+        req_file (str): Current req file variable.
+
+    Returns:
+        str: Name to update req file with.
+    """
+    # Checking if req file is set and setting if not (so we update the pointers related to the Character file).
+    if req_file == "":
+        req_file = find_first_character_main(txt_file_path)
+        if req_file == "":
+            error_message(f"Req file not set and couldn't be found in character main txt file {txt_file_path}")
+            exit(1)
+        print(f"Using req_file {req_file} to update main character file with. -req_file wasn't set.")
+    return req_file
+
 # Updating pointer data for main character file
 def update_main_pointer_data(file_path,destination_path,current_location,hex_location_section,offset_to_add,req_file="",num_bytes=4,pointers_overwritten=0,force_offset=0,hex_location_range_section=65535,overwrite=False):
     """
@@ -78,12 +98,7 @@ def update_main_pointer_data(file_path,destination_path,current_location,hex_loc
         shutil.copy(txt_file_path, txt_file_destination)
 
     # Checking if req file is set and setting if not (so we update the pointers related to the Character file).
-    if req_file == "":
-        req_file = find_first_character_main(txt_file_path)
-        if req_file == "":
-            error_message(f"Req file not set and couldn't be found in character main txt file {txt_file_path}")
-            exit(1)
-        print(f"Using req_file {req_file} to update main character file with. -req_file wasn't set.")
+    req_file = req_file_check(txt_file_path,req_file)
 
     # Debug printing
     print(f"Updating pointers in {os.path.basename(file_path)} into output {os.path.basename(destination_path)}:")
@@ -151,7 +166,8 @@ def update_main_pointer_data(file_path,destination_path,current_location,hex_loc
                             print(f"Error, {new_upper_offset_padded} {new_lower_offset_padded} > 0xFFFFFFFF")
                         # Changing byte
                         else:
-                            print(f"{current_location}: changing {hex_content} to {new_byte_to_write}\n")
+                            if args.debug:
+                                print(f"{current_location}: changing {hex_content} to {new_byte_to_write}\n")
                             write_hex_from_offset(destination_path,current_location,new_byte_to_write)
                             pointers_overwritten = pointers_overwritten + 1
                 else:

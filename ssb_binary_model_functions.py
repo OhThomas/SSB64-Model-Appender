@@ -7,6 +7,8 @@ import binascii
 import datetime
 import shutil
 import re
+import traceback
+import textwrap
 from inspect import currentframe, getframeinfo
 from ssb_binary_model_arguments import args
 
@@ -19,9 +21,31 @@ f2_regex = re.compile(r'F2[0-9,A-F]{6}0[0-9,A-F]{7}')
 f3_regex = re.compile(r'F3[0-9,A-F]{6}0[0-9,A-F]{7}')
 f4_regex = re.compile(r'F4[0-9,A-F]{6}0[0-9,A-F]{7}')
 f5_regex = re.compile(r'F5[0-9,A-F]{6}0[0-7][0-9,A-F]{6}')
+animation_split_regex = re.compile(r"040000[a-fA-F0-9]{4}000000") # For part material animation ending
 
 def error_message(e,cf=currentframe()):
-    print(f'File "{os.path.basename(getframeinfo(cf).filename)}", line {cf.f_lineno}, An error occurred: \n{e}\n')
+    try:
+        tb_frame = traceback.extract_tb(e.__traceback__)[-1]
+        line_no = tb_frame.lineno
+    except Exception as tb_frame_e:
+        line_no = cf.f_lineno
+    print(f'File "{os.path.basename(getframeinfo(cf).filename)}", line {line_no}, caught at line {cf.f_lineno}, An error occurred: \n{e}\n')
+
+def target(hex_code):
+    """
+    Gives data location of a pointer (last 4 digits multiplied by 4).
+
+    Args:
+        hex_code (str): 8 digit hexadecimal pointer with first 4 digits pointing to next pointer, and last 4 digits pointing to data.
+
+    Returns:
+        str: Data location of pointer (last 4 digits multiplied by 4).
+    """
+    # Making sure hex is at least 8 digits
+    if len(hex_code) < 8:
+        error_message(f"Improper argument {hex_code}, exiting.")
+        exit(1)
+    return hex(int(hex_code[-4:],16) * 4)
     
 # Reads hexadecimal data from a file with hex offset given
 def read_hex_from_offset(file_path, offset, num_bytes):
@@ -257,6 +281,209 @@ def setup_file_paths(file_path,output_path,main_file,no_main_backup,file_to_add_
         exit(1)
     return source_path, destination_path, file_to_add_path, file_to_add_path_temp, offset_to_add
 
+def get_data(file_path,first_loc="0x00",end_command="DF000000",num_bytes=2,num_bytes_check=-1):
+    """
+        Returns all part pointers based on first 0000000000000000 seen.
+    
+        Args:
+            file_path (str): Source file.
+            first_loc (str): Beginning location where first part pointer is.
+            end_command (str): End command (string or regex) that will stop our data retrieval and return what we have (in hex, ex: 'DF000000').
+            num_bytes (int): How many bytes to read.
+            num_bytes_check (int): Set if end_command is string, if not give max bytes read from regex (length of entire max expression divided by 2).
+    
+        Returns:
+            str: String of data read until end_command (does not include end_command string).
+    """
+    # Setting variables
+    if isinstance(end_command, re.Pattern):
+        if num_bytes_check == -1:
+            print("Need to enter num_bytes_check in get_data call, exiting.")
+            exit(1)
+        end_command_size = num_bytes_check
+    else:
+        if end_command[:2] == "0x" or end_command[:2] == "0X":
+            end_command = end_command[2:]
+        end_command_size = int(len(end_command) / 2)
+    file_size = int(os.path.getsize(file_path))
+    data = read_hex_from_offset(file_path, first_loc, num_bytes)
+    data_end = read_hex_from_offset(file_path, first_loc, end_command_size) # Use this to make sure we're not at end of part
+    data_return = ""
+
+    # Going through until we hit end
+    while 1:
+        # Setting decimal value to make sure we don't read over file size
+        reading_loc_dec = int(first_loc,16)
+
+        print(f"data = {data} data_end = {data_end} end_command = {end_command}")
+
+        # Making sure not at end
+        # Checking if the pattern is regex or string
+        if isinstance(end_command, re.Pattern):
+            if end_command.match(str(data_end).upper()):
+                return data_return
+        else:
+            if data_end.upper() == end_command.upper():
+                return data_return
+        
+        # If at the end of the file, exit.
+        if reading_loc_dec >= file_size:
+            error_message("Couldn't find end of match for data.")
+            return data_return
+
+        # Updating return
+        data_return = data_return+data
+        
+        # Reading next bytes
+        first_loc = hex(int(first_loc, 16) + num_bytes)
+        data = read_hex_from_offset(file_path, first_loc, num_bytes)
+        data_end = read_hex_from_offset(file_path, first_loc, end_command_size)
+    return data_return
+
+def get_part_pointers_str(file_path,first_loc="0x00",material=False,end_loc=hex(65535*4)):
+    """
+        Returns all part pointers as a string based on pointers.
+    
+        Args:
+            file_path (str): Source file.
+            first_loc (str): Beginning location where first part pointer is.
+            material (bool): If material set this to True.
+            end_loc (str): Forced end location to determine end of pointers (set to beginning of low poly for high poly pointers)
+    
+        Returns:
+            str: All part pointers for this set (material/animation) as string (not part data).
+    """
+    # Setting variables
+    num_bytes = 2
+    file_size = int(os.path.getsize(file_path))
+    data = read_hex_from_offset(file_path, first_loc, num_bytes)
+    next_loc = first_loc
+    data_return = ""
+    all_zero_regex = re.compile(r"\A0+\Z")
+    end_loc = int(end_loc,16)
+
+    # Going through until we hit end
+    while 1:
+        # Setting decimal value to make sure we don't read over file size
+        reading_loc_dec = int(next_loc,16)
+        
+        # If at the end of the file, exit.
+        if reading_loc_dec >= file_size:
+            error_message("Couldn't find first pointer in original character file, exiting.")
+            # return data_return
+            return read_hex_from_offset(file_path,first_loc,(int(next_loc,16)+4) - int(first_loc,16))
+
+        # If past our forced end location
+        if reading_loc_dec >= end_loc:
+            print(f"Hit end of part pointers through location at {end_loc}")
+            return read_hex_from_offset(file_path,first_loc,(int(next_loc,16)+4) - int(first_loc,16))
+
+        # Updating return
+        # data_return = data_return+data
+
+        # Making sure not at end
+        # Checking if any non zero between here and next pointer
+        data_between_size = int(data[:4],16) * 4
+        data_between_size = data_between_size - int(next_loc,16)
+        data_between = read_hex_from_offset(file_path, next_loc, data_between_size)
+        # print(f"data = {data} data_between_size = {data_between_size} data_between = {data_between}")
+        if len(data_between) < 8:
+            error_message(f"Something is wrong with the pointer before {next_loc}, exiting.")
+            exit(1)
+        elif material and not all_zero_regex.match(data_between[8:]) and data_between[8:] != "":
+            # return data_return
+            return read_hex_from_offset(file_path,first_loc,(int(next_loc,16)+4) - int(first_loc,16))
+        elif not material and data_between_size != 4:
+            # return data_return
+            return read_hex_from_offset(file_path,first_loc,(int(next_loc,16)+4) - int(first_loc,16))
+        
+        # Reading next pointer
+        next_loc = hex(int(data[:4],16) * 4)
+        data = read_hex_from_offset(file_path, next_loc, num_bytes)
+    return data_return
+
+# Finds pattern in a f3dex model file and returns it and its location in the file
+def find_pattern(file_path, reading_loc="0x0", pattern="", break_on_df=False, ending_pattern="", num_bytes_command=8, num_bytes_read=4):
+    """
+    Finds pattern location in f3dex model file.
+
+    Args:
+        file_path (str): Source file.
+        reading_loc (str): Where to start looking (can be regex).
+        pattern (str): What we're looking for.
+        break_on_df (bool): Breaks on any DF command seen when set.
+        ending_pattern (str): Command to force stop (can be regex).
+        num_bytes_command (int): Number of bytes to read for the full command (for regex set max amount).
+        num_bytes_read (int): How many bytes you want to read at a time (should be 4 or 8, but set if you know what to parse for).
+
+    Returns:
+        str,str: Hex location of pattern command; Data up to pattern, returns -1 if nothing found.
+    """
+    # Setting variables
+    file_size = int(os.path.getsize(file_path))
+    reading_loc_hex = hex(int(reading_loc, 16))
+    data = read_hex_from_offset(file_path, reading_loc_hex, 8)
+    data_full = read_hex_from_offset(file_path, reading_loc_hex, num_bytes_command)
+
+    while 1:
+        # Setting decimal value to make sure we don't read over file size
+        reading_loc_dec = int(reading_loc_hex,16)
+
+        # Debug statement showing pattern data
+        # if args.debug:
+        #     print(f"{reading_loc_hex}: data = {data} pattern = {pattern} data_full = {data_full}")
+
+        # Checking if the pattern is regex or string
+        if isinstance(pattern, re.Pattern):
+            # Checking if pattern matches
+            if pattern.match(str(data_full).upper()):
+                # Checking if DF is not final DF command
+                if str(data).upper() == "DF00000000000000":
+                    if reading_loc_dec+num_bytes_read+1 <= file_size:
+                        return reading_loc_hex,"DF00000000000000"
+                return hex(int(reading_loc_hex, 16)), str(data_full).upper()
+            # Checking if the ending_pattern is regex or string
+            if isinstance(ending_pattern, re.Pattern):
+                # Checking if end_pattern matches
+                if ending_pattern.match(str(data_full).upper()):
+                    return reading_loc_hex, -1
+            else:
+                if str(data_full).upper() == ending_pattern.upper():
+                    return reading_loc_hex, -1
+        else:
+            # Checking if pattern matches
+            if str(data_full).upper() == pattern.upper():
+                # Checking if DF is not final DF command
+                if str(data).upper() == "DF00000000000000":
+                    if reading_loc_dec+num_bytes_read+1 <= file_size:
+                        return reading_loc_hex,"DF00000000000000"
+                return hex(int(reading_loc_hex, 16)), str(data_full).upper()
+            # Checking if the ending_pattern is regex or string
+            if isinstance(ending_pattern, re.Pattern):
+                # Checking if end_pattern matches
+                if ending_pattern.match(str(data_full).upper()):
+                    return reading_loc_hex, -1
+            else:
+                if str(data_full).upper() == ending_pattern.upper():
+                    return reading_loc_hex, -1
+
+        # Always break on df if set
+        if break_on_df:
+            if str(data).upper() == "DF00000000000000":
+                return hex(int(reading_loc_hex, 16)), str(data_full).upper()
+
+        # No more to read, exiting
+        if reading_loc_dec >= file_size:
+            print("Couldn't find indexes, exiting.")
+            return reading_loc_hex, -1
+
+        # Reading next 8 bytes
+        reading_loc = hex(int(reading_loc, 16) + num_bytes_read)
+        reading_loc_hex = hex(int(reading_loc,16))
+        data = read_hex_from_offset(file_path, reading_loc_hex, 8)
+        data_full = read_hex_from_offset(file_path, reading_loc_hex, num_bytes_command)
+    return -1
+
 # Finds first pointer based on first non zero data in file (used for full pointer conversion on original character file)
 def find_first_pointer_original_character(file_path):
     """
@@ -351,7 +578,29 @@ def find_last_pointer_original_character(file_path,ending_loc="0xFFFFFFFF",begin
         # Finding next pointer location
         next_location = hex(int(str(data[:4]).upper(),16) * 4)
         data = read_hex_from_offset(file_path, next_location, 4)
+
+        # Checking for error
+        if next_location == "0x0":
+            error_message(f"Location {next_location} not right, data = {data}")
+            exit(1)
     return -1
+
+def get_last_pointer_info(source_path):
+    """
+    Returns information about last pointer along with size of file to update hanging pointers with.
+
+    Args:
+        source_path (str): Source file.
+
+    Returns:
+        str: Size of file in hexadecimal (for appending data)
+        str: Last pointer location in file (to update hanging pointer)
+        str: What the last pointer is (to update hanging pointer)
+    """
+    end_of_file_hex = hex(os.path.getsize(source_path))
+    last_pointer_eof = find_last_pointer_original_character(source_path)
+    last_pointer_eof_read = read_hex_from_offset(source_path,last_pointer_eof,4)
+    return end_of_file_hex,last_pointer_eof,last_pointer_eof_read
 
 def search_for_main(file_path):
     """
@@ -407,6 +656,501 @@ def backup_main_file(main_file,no_main_backup):
         backup_file = os.path.splitext(main_file)[0]+datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")+".bak"
         if not os.path.isfile(backup_file):
             shutil.copy(main_file,backup_file)
+
+def update_fro_file(destination_path, ifro):
+    """
+    Overwrites fro (internal file resource offset) file for current character with what should be set in args.
+
+    Args:
+        destination_path (str): Output path.
+        ifro (str): Internal file resource offset (in hexadecimal).
+
+    Returns:
+        None
+    """
+    # Checking arguments
+    if destination_path == "" or ifro == "":
+        error_message(f"Source file ({destination_path}) or ifro ({ifro}) not set in update_fro_file, exiting.")
+        exit(1)
+
+    # Checking for fro file
+    ifro = args.internal_file_resource_offset
+    fro_file_path = os.path.splitext(destination_path)[0] + ".fro"
+    try:
+        # Throw error if fro file doesn't exist
+        if not os.path.isfile(fro_file_path):
+            error_message(f"WARNING!!!\nWARNING!!!\nWARNING!!!\nCreating fro file {fro_file_path} with internal file resource offset of {ifro}; WHEN ONE SHOULD HAVE ALREADY BEEN CREATED!\nMake sure this internal file resource offset matches what is used in the incremental.csv file or SSBFileInject.csv or anything that would use this offset.")
+            input("Press Enter after reading the WARNING...")
+        else:
+            # Reading current fro file
+            with open(fro_file_path, 'r') as file:
+                ifro = file.readline()
+
+        # Writing ifro to fro file
+        with open(fro_file_path, 'w') as file:
+            file.write(args.internal_file_resource_offset)
+
+        # Checking if fro has changed
+        if ifro != args.internal_file_resource_offset:
+            error_message(f"WARNING!!!\nWARNING!!!\nWARNING!!!\nInternal file resource offset has changed from ({ifro}) to ({args.internal_file_resource_offset}).\nMake sure to update the internal file resource in the incremental.csv file or SSBFileInject.csv or anything that would use this offset.")
+            input("Press Enter after reading the WARNING...")
+    except Exception as e:
+        error_message(e)
+
+def get_part_pointer_append_location(source_file,part_number,part_index,images_list,first_part_loc="0x08",material=True):
+    """
+    Finds location to append part to based on part number and index and reading 4 bytes at a time.
+
+    Args:
+        source_file (str): Character file to add part data to.
+        part_number (int): Part number we're adding to.
+        part_index (int): Index we're adding to (-1 for last index in part).
+        images_list (list of int): Image list that has how many images each part has.
+        first_part_loc (str): Location of where to start looking in hexadecimal.
+        material (bool): If material we'll add 4 between image parts for 00000000.
+
+    Returns:
+        str: Location of where to append part pointer in hexadecimal.
+    """
+    # Setting variables
+    first_part_loc = int(first_part_loc,16)
+
+    # Go through string and add amount to find our part number location
+    for part_pointer_iter,part_pointer in enumerate(images_list):
+        if part_pointer_iter >= part_number:
+            break
+        first_part_loc = first_part_loc + (images_list[part_pointer_iter] * 4)
+    if part_index == -1:
+        first_part_loc = first_part_loc + (images_list[part_number] * 4) # 4 for length of pointer
+    else:
+        first_part_loc = first_part_loc + (part_index * 4) # 4 for length of pointer
+
+    if material:
+        first_part_loc = first_part_loc + (part_number * 4) # for 00000000 between parts
+
+    if first_part_loc % 4 != 0:
+        error_message(f"Part number location not divisible by 4, part_number_loc = {first_part_loc}. Exiting.")
+        exit(1)
+
+    return hex(first_part_loc)
+
+def get_common_parts(source_file,main_file,attribute_offset):
+    """
+    Uses main file and attribute offset to find material and animation script pointers.
+
+    Args:
+        file_path (str): Character file (not the main file).
+        main_file (str): Main file path.
+        attribute_offset (str): Offset to attribute data in main file, refer to ssb_binary_model_attribute_offsets.py
+
+    Returns:
+        tuple[str,str,str,str,str,str,str,str]:
+            - material_pointers (str): Where the pointers reside that point to the material data (in hexadecimal).
+            - material_pointers_str (str): All material pointers as a string (in hexadecimal).
+            - material_data (str): Entire material data from original block as a string.
+            - animation_pointers (str): Where the pointers reside that point to the animation data (in hexadecimal).
+            - animation_pointers_str (str): All animation pointers as a string (in hexadecimal).
+            - animation_data (str): Entire animation data from original block as a string.
+            - high_poly_pointer (str): Where the high poly model begins.
+            - low_poly_pointer (str): Where the low poly model begins.
+    
+    TODO:
+        - Get low poly material/animation pointers
+    """
+    # Adding 0x2D4 to find our common parts table to find our animation script table
+    common_parts_table = hex(int(attribute_offset,16) + int("0x2D4",16))                                # Adding 0x2D4
+    common_parts_table = hex(int(read_hex_from_offset(main_file,common_parts_table,4)[-4:],16) * 4)     # Getting second pointer and multiplying by 4, then reading that in main
+    animation_parts_table = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + 8),4)       # Adding 8 to go to script table pointers in character file
+    animation_parts_table = hex(int(animation_parts_table[-4:],16) * 4)                                    # Getting second pointer and multiplying by 4 (points to animation pointers in character file)
+    non_zero_regex = re.compile(r"^(?!00000000$)[a-fA-F0-9]{8}$")                                       # Anything that isn't 00000000
+
+    # Using script table pointers from main to find animation data in character file
+    animation_pointers = find_pattern(source_file,animation_parts_table,non_zero_regex,num_bytes_read=4,num_bytes_command=4) # Going through and getting next non zero byte which points to our animation script pointers
+    animation_pointers = hex(int(animation_pointers[1][-4:],16) * 4)                                    # Getting second pointer and multiplying by 4
+    animation_pointer = hex(int(read_hex_from_offset(source_file,animation_pointers,4)[-4:],16) * 4)    # Location of animation script
+    animation_script_length = int(animation_pointers,16) - int(animation_pointer,16)                    # Getting length for entire animation data
+    animation_data = read_hex_from_offset(source_file,animation_pointer,animation_script_length)        # Ripping entire animation data
+
+    # Getting material pointers
+    # material_pointers = read_hex_from_offset(source_file,"0x08",4)                                    # May need to change to first non zero byte
+    material_pointers = find_pattern(source_file,"0x0",non_zero_regex,num_bytes_read=4,num_bytes_command=4) # Finding first non zero byte as our pointer to material pointers
+    material_pointers = hex(int(material_pointers[1][-4:],16) * 4)                                      # Pointer to first material part pointer
+    material_pointer = hex(int(read_hex_from_offset(source_file,material_pointers,4)[-4:],16) * 4)      # Location of material script
+    material_script_length = int(material_pointers,16) - int(material_pointer,16)                       # Getting length for entire material data
+    material_data = read_hex_from_offset(source_file,material_pointer,material_script_length)           # Ripping entire material data
+
+    # Getting high/low poly pointer locations
+    hp_pointer = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + 4),4)
+    hp_pointer = hex(int(hp_pointer[-4:],16) * 4)
+    lp_pointer = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + int("0x14",16)),4)
+    lp_pointer = hex(int(lp_pointer[-4:],16) * 4)
+
+    # Getting material/animation pointer strings
+    material_pointers_str = get_part_pointers_str(source_file,material_pointers,True)
+    material_pointers_str_trim = material_pointers_str.replace("00000000","")
+    animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False,lp_pointer)
+    if len(material_pointers_str_trim) != len(animation_pointers_str):
+        error_message(f"Something is wrong with finding the material/animation pointers\nMaterial pointers = {material_pointers_str_trim}\nAnimation pointers = {animation_pointers_str}\nThey should be same length but are not, exiting.")
+        exit(1)
+
+    return material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer
+
+def populate_palette_array_pointer_info(destination_path,beginning_pointer,array_pointer_amount,palette=True):
+    """
+    Gets size of palette/array data from a part and populates a list of pointer zeros
+    (list same size as amount of pointers for array/palette with either 0 or 1, 0 if pointers are 00000000, 1 if anything else).
+
+    Args:
+        destination_path (str): Destination path.
+        beginning_pointer (str): Beginning location of pointers for array/palette (from where part material data points).
+        array_pointer_amount (int): Total amount of pointers for this array/palette
+        palette (bool): Set true if palette, false if array
+
+    Returns:
+        tuple[list of int,int,int,int]:
+            - array_zero_count (list of int): List of 0s or 1s, 0 if palette/array pointer is 00000000, 1 if palette/array pointer is anything else.
+            - array_amount (int): How many pointers aren't 00000000.
+            - array_size_amount (int): How many bytes the entire palette/array is.
+            - array_data_size (int): Size of each array texture (0 if palette).
+    """
+    # Setting variables
+    array_zero_count = []
+    array_amount = array_pointer_amount
+    array_data_size = 0
+    array_size_amount = 0
+
+    # Going through array indexes
+    array_indexes = read_hex_from_offset(destination_path,hex(int(beginning_pointer,16)*4),array_pointer_amount*4)
+    array_indexes_split = [array_indexes[arr_str:arr_str+8] for arr_str in range(0, len(array_indexes), 8)]
+    for array_index in array_indexes_split:
+        if array_index[-4:] == "0000":
+            array_amount = array_amount-1
+            array_zero_count.append(0)
+            continue
+        array_zero_count.append(1)
+
+        # Adding 0x0028 if palette, adding size of texture if array
+        if palette:
+            array_size_amount = array_size_amount + int("0x0028",16)
+        else:
+            array_data = find_pattern(destination_path,target(array_index),"0000000000000000")[0]
+            array_data_size = int(array_data,16)-int(target(array_index),16)
+            array_size_amount = array_size_amount + array_data_size + 8 # 8 for 0000000000000000 at end of images
+    return array_zero_count,array_amount,array_size_amount,array_data_size
+
+def part_desc_bit_mask(bits):
+    """
+    Finds information about a part from the bitmask description (array,palette,prim,diff).
+
+    Args:
+        bits (str): Bits ripped from part description (should be 4 hexadecimal).
+
+    Returns:
+        tuple[bool,bool,bool,bool]:
+            - prim (bool): If the part has primitive coloring.
+            - diff (bool): If the part has diffused coloring.
+            - palette (bool): If the part has palette arrays.
+            - array (bool): If the part has texture arrays.
+    """
+    bits = int(bits,16)
+    prim = bool(0x0200 & bits)
+    diff = bool(0x3000 | bits) # | for either light 1 or 2
+    palette = bool(0x0004 & bits)
+    array = bool(0x0001 & bits)
+
+    # print(f"bits = {hex(bits)} output = {prim,diff,palette,array}")
+
+    return prim,diff,palette,array
+
+def count_costumes(anim_data):
+    """
+    Finds how many costumes there are from animation script data (from part pointers).
+
+    Args:
+        anim_data (str): Animation script data from part pointers in character file (in hexadecimal).
+
+    Returns:
+        (int): How many costumes there are in the animation script data.
+    """
+    cost_reg = re.compile(r"2[4,6]0[0,C][0,8]00[0,1]")
+    cost_count = len(cost_reg.findall(anim_data.upper()))
+    if cost_count == 0:
+        cost_reg = re.compile(r"1[5,7]00000[0,1]") # maybe 14 as well?
+        cost_count = len(cost_reg.findall(anim_data.upper()))
+    return cost_count
+
+def pad_part_color_values(color_value,color_value_amount,costume_amount):
+    """
+    Pads prim/diff color values given from argument by making sure it fits the costume amount of the character,
+    and filling any empty space with either the first color given, or with 0s if more than 1 costumes worth of
+    data is already given.
+    (for a primitive color 888888FF will be padded with 888888FFs; while 777777FF7 will be padded with 0s)
+
+    Args:
+        color_value (str): String to add to.
+        color_value_amount (str): How long the command is (prim = 8; diff = 16).
+        costume_amount (str): How many costumes there are.
+
+    Returns:
+        (str): Returns properly padded part color string.
+    """
+    # If only 2 values entered for lights, then use them for all costumes
+    if len(color_value) <= color_value_amount:
+        color_value = color_value.ljust(color_value_amount,'0')
+        color_value = ljust_str(color_value,costume_amount * color_value_amount,color_value)
+    # If more than 2 values, fill rest of space with 0s
+    elif len(color_value) < costume_amount * color_value_amount:
+        color_value = color_value.ljust(costume_amount * color_value_amount,'0')
+    return color_value
+
+def ljust_str(data,length,fill="0"):
+    """
+    Fills end of string with replace value until length is met
+
+    Args:
+        data (str): String to add to.
+        length (str): How long you want the string to be.
+        fill (str): What to fill the end of the string with (can be a str).
+
+    Returns:
+        (str): Returns string given filled to length with what you want to fill with.
+    """
+    # Making sure length isn't shorter than string and fill is set
+    if len(data) >= length or not fill:
+        return data
+
+    amount = length - len(data)
+    padding = (fill * ((amount // len(fill)) + 1))[:amount]
+    return data + padding
+
+def part_type_weighted_list(part_full_info_list,prim_value,diff_value,palette_value,array_value):
+    """
+    Finds part by using what type values are set to find which part most likely matches it with a weighted list.
+
+    Args:
+        part_full_info_list (list of str,str,str,str,tuple[bool,bool,bool,bool]): 
+            - material_pointer (str): Part pointer for associated material.
+            - animation_pointer (str): Part pointer for associated animation.
+            - material_data (str): Part material data.
+            - animation_data (str): Part animation data.
+            - type (tuple): 
+                - prim_set (bool): If prim is set in argument.
+                - diff_set (bool): If diff is set in argument.
+                - palette_set (bool): If palette is set in argument.
+                - array_set (bool): If array is set in argument.
+        prim_value (str): Value of primitive data in argument (in hexadecimal).
+        diff_value (str): Value of diff data in argument (in hexadecimal).
+        palette_value (str): Value of palette data in argument (in hexadecimal).
+        array_value (str): Value of array data in argument (in hexadecimal).
+
+    Returns:
+        (list of str,str,tuple[bool,bool,bool,bool]):
+            - material_data (str): Material data from associated part.
+            - anim_data (str): Animation data from associated part.
+            - type (tuple): 
+                - prim_set (bool): Prim setting from new part.
+                - diff_set (bool): Diff setting from new part.
+                - palette_set (bool): Palette setting from new part.
+                - array_set (bool): Array setting from new part.
+    """
+    # Setting variables
+    type = [prim_value,diff_value,palette_value,array_value]
+    type_arg = [prim_value,diff_value,palette_value,array_value]
+    type_score = -1
+    type_material = ""
+    type_anim = ""
+
+    # Determing type based on types available and using a weighted list where importance goes array,palette,prim,diff
+    for types in part_full_info_list:
+        type_part = types[4]
+        type_score_check = 0
+        if type_arg[0] == type_part[0]: # if prim matches
+            type_score_check = type_score_check + 1
+            if type_arg[0]: # if true add 2
+                type_score_check = type_score_check + 2
+        if type_arg[1] == type_part[1]: # if lighting matches
+            type_score_check = type_score_check + 1
+        if type_arg[2] == type_part[2]: # if palette matches
+            type_score_check = type_score_check + 3
+        if type_arg[3] == type_part[3]: # if array matches
+            type_score_check = type_score_check + 6
+        if type_score_check > type_score:
+            type_score = type_score_check
+            type = list(type_part)
+            type_material = types[2] # material data
+            type_anim = types[3] # anim data
+    return type_material, type_anim, type
+
+def replace_cost_anim(anim_data,prim_replace,diff_replace):
+    """
+    Replaces animation script data with new colors.
+
+    Args:
+        anim_data (str): Animation script data from part pointers in character file (in hexadecimal).
+        prim_replace (str): Primitive colors to replace with (in hexadecimal).
+        diff_replace (str): Two values for diffusion to replace with (in hexadecimal).
+
+    Returns:
+        (str): Animation data with costumes replaced.
+
+    TODO:
+        - Make sure other colors (like environment or blend) don't come before lights 1 & 2, and if they do,
+        then check for them and increment anim_progress if they're in the anim_data_s beginning command.
+        (should also let user give input if environment/blend colors are present in smash parts)
+    """
+    # Setting variables
+    anim_data = anim_data.upper()
+    cost_reg = re.compile(r"2[4,6]0[0,C][0,8]00[0,1]")
+    cost_count = len(cost_reg.findall(anim_data))
+    cost_reg = re.compile(r"(?=2[4,6]0[0,C][0,8]00[0,1])")
+
+    # Checking for errors
+    if cost_count == 0:
+        error_message(f"Can't replace in {anim_data}, this got set with palette/prim/diff when it doesn't match, something is wrong with argument formatting and finding parts. Exiting.")
+        exit(1)
+    costume_amount = count_costumes(anim_data)
+    if len(prim_replace) % costume_amount != 0:
+        error_message(f"Costume data to replace with ({prim_replace}) is not divisible by costume amount ({costume_amount}). Exiting")
+        exit(1)
+
+    # Splitting arguments
+    if prim_replace != "":
+        prim_replace_split = [prim_replace[i:i + 8] for i in range(0, len(prim_replace), 8)]
+    if diff_replace != "":
+        diff_replace_split = [diff_replace[i:i + 16] for i in range(0, len(diff_replace), 16)]
+    anim_data_split = cost_reg.split(anim_data)
+
+    # Making sure our splits are equal in length
+    if (prim_replace != "" and len(prim_replace_split)+1 != len(anim_data_split)) or (diff_replace != "" and len(diff_replace_split)+1 != len(anim_data_split)):
+        error_message(f"Splitting arguments don't match in length: prim_replace_split = {prim_replace_split}\ndiff_replace_split = {diff_replace_split}\nanim_data_split = {anim_data_split}\nExiting.")
+        exit(1)
+
+    # Inserting argument replacements in order
+    # Making sure command flag is set, ex: 260C0000 = light color 1, light color 2, with no prim color
+    # Beginning of every anim_data_s has command ^
+    anim_data = anim_data_split[0]
+    for anim_data_iter,anim_data_s in enumerate(anim_data_split[1:]):
+        anim_progress = 8                   # we have to add in order prim, diff, and so on; so we use this to keep track of what's there/added
+        if int(anim_data_s[4:6],16) >= 8:   # if command has the flag set for prim
+            if prim_replace != "":          # making sure we're replacing the prim coloring
+                anim_data_s = anim_data_s[:anim_progress]+prim_replace_split[anim_data_iter]+anim_data_s[anim_progress+8:]
+            anim_progress = anim_progress + 8
+        if int(anim_data_s[2:4],16) >= 4:   # if command has the flag set for light color 1
+            if diff_replace != "":          # making sure we're replacing the diff coloring
+                anim_data_s = anim_data_s[:anim_progress]+diff_replace_split[anim_data_iter][:8]+anim_data_s[anim_progress+8:]
+            anim_progress = anim_progress + 8
+        if int(anim_data_s[2:4],16) >= 8:   # if command has the flag set for light color 2
+            if diff_replace != "":          # making sure we're replacing the diff coloring
+                anim_data_s = anim_data_s[:anim_progress]+diff_replace_split[anim_data_iter][8:]+anim_data_s[anim_progress+8:]
+            anim_progress = anim_progress + 8
+        anim_data = anim_data+anim_data_s
+    return anim_data
+
+def list_parts(full_list):
+    """
+    Coherently lists part image data for a character file.
+
+    Args:
+        full_list (list of str,str,str,str,tuple[bool,bool,bool,bool]): All part data needed.
+            - material_pointer (str): The pointer that points to the material data in the material_data argument.
+            - animation_pointer (str): The pointer that points to the animation data in the animation_data argument.
+            - material_data (str): Material part data.
+            - animation_data (str): Animation part data.
+            - type (tuple of bool,bool,bool,bool): If the part has coloring/lighting/arrays
+                - prim (bool): Set true if the part has primitive coloring.
+                - diff (bool): Set true if the part has lighting.
+                - palette (bool): Set true if the part has palette coloring.
+                - array (bool): Set true if the part has texture arrays.
+
+    Returns:
+        str: Table of part data.
+    """
+    for list_iter,part in enumerate(full_list):
+        type = ""
+        if part[4][0]:
+            type = type+"primitive, "
+        if part[4][1]:
+            type = type+"lighting, "
+        if part[4][2]:
+            type = type+"palette, "
+        if part[4][3]:
+            type = type+"array, "
+        print(f"Part {list_iter+1} ({type[:len(type)-2]}):\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}")
+        # print(f"Part {list_iter}:\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32)}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32)}\n")
+
+    return full_list
+
+def pad_file(source_file, pad):
+    """
+    Pads file with string given if file isn't divisible by the strings length.
+
+    Args:
+        file_path (str): Source file.
+        pad (str): String to pad file with.
+
+    Returns:
+        None
+    """
+    end_of_file_hex = os.path.getsize(source_file)
+    if end_of_file_hex % len(pad) != 0:
+        append_hex_from_offset(source_file,hex(end_of_file_hex),bytes.fromhex(pad))
+
+def add_palette_array_pointers(destination_path,array_amount,zero_list,iterative_amount,data_offset,data_padding_buffer):
+    """
+    Adds pointers to array/palette data to the file (needed for the part material).
+
+    Args:
+        destination_path (str): Output file.
+        array_amount (str): Total amount of array/palette pointers to add (including 00000000).
+        zero_list (list of int): List of 0,1 to signify which array/palette pointers are 00000000s to copy exactly.
+        iterative_amount (int): Amount in between each data piece (texture or palette size + padding)
+        data_offset (int): Offset for data (if palette and array, you need to add palette amount for the array pointers because we add palette first; and for palette you need to add the array pointer amount to have pointers point past that since we add all the pointers at once).
+        data_padding_buffer (int): Padding buffer offset (1 if we have odd amount of pointers we're adding so the rest of the file is spaced properly).
+
+    Returns:
+        None
+    """
+    # Setting variables
+    iter_track = 0 # use this to know if we've passed 00000000 and use lists appropriately
+
+    # Getting last pointer info
+    end_of_file_hex, last_pointer_eof, last_pointer_eof_read = get_last_pointer_info(destination_path)
+    # Updating hanging pointer
+    write_hex_from_offset(destination_path,last_pointer_eof,'{:04x}'.format(int(int(end_of_file_hex,16)/4))+last_pointer_eof_read[-4:])
+
+    # Going through all pointers we're adding
+    for iter_cost in range(array_amount): # array amount
+        end_of_file_hex_u = hex(os.path.getsize(destination_path))
+        next_zero_amount = 0
+
+        if zero_list[iter_cost] == 0: # This array is 00000000
+            append_hex_from_offset(destination_path,end_of_file_hex_u,bytes.fromhex("00000000"))
+            continue
+
+        # Going through rest of pointer list and making sure at least one value is set, otherwise we need to change hanging pointer
+        last_pointer_bool = True
+        for i in range(iter_cost+1,len(zero_list)):
+            if zero_list[i] == 1:
+                last_pointer_bool = False
+                break
+            else:
+                next_zero_amount = next_zero_amount + 4
+
+        # Calculating pointer amounts
+        next_pointer_w = '{:04x}'.format(int((int(end_of_file_hex,16) + (4*iter_cost) + next_zero_amount + 4)/4))
+        next_data_w = '{:04x}'.format(int(((int(end_of_file_hex,16) + (4*array_amount) + data_offset + (iterative_amount*iter_track)))/4) + data_padding_buffer) # end_of_file + all array pointers + palette size + (size of texture + spacing) * iter + padding buffer
+
+        # If we're at last costume update pointer to point to last pointer instead of after end of file
+        if iter_cost >= array_amount-1 or last_pointer_bool:
+            next_pointer_w = last_pointer_eof_read[:4]
+
+        # Debug pointer statement
+        if args.debug:
+            print(f"Writing pointer {next_pointer_w}{next_data_w}")
+
+        # Appending data
+        append_hex_from_offset(destination_path,end_of_file_hex_u,bytes.fromhex(next_pointer_w+next_data_w))
+        iter_track = iter_track + 1
 
 def check_for_main(file_path,main_file,no_main):
     """
@@ -464,14 +1208,14 @@ def get_first_pointer_original_character(file_path, first_pointer, debug):
             error_message(f"Main file not found {file_path}.")
             exit(1)
         # Setting first main pointer
-        if first_pointer == -1:
+        if first_pointer == -1 or first_pointer == "-1":
             if debug:
                 print(f"First pointer in {os.path.basename(file_path)} set to {first_pointer}")
             return find_first_pointer_original_character(file_path)
     return -1
 
 # Updating pointer data
-def update_pointer_data(file_path,destination_path,current_location,hex_location_section,offset_to_add,num_bytes=4,pointers_overwritten=0,force_offset=0,hex_location_range_section=65535):
+def update_pointer_data(file_path,destination_path,current_location,hex_location_section,offset_to_add,num_bytes=4,pointers_overwritten=0,force_offset=0,hex_location_range_section=65535,internal_file_resource=False):
     """
     Updates pointers in a file for ROM usage based on offset and amount given. (Finds pointers based on previous pointer location) 
 
@@ -484,13 +1228,28 @@ def update_pointer_data(file_path,destination_path,current_location,hex_location
         num_bytes (int): How many bytes we read when reading binary data.
         pointers_overwritten (int): Keeps track of how many pointers we've overwritten.
         force_offset(int): Used mainly for the file we're adding to the base file; overrules hex_location_section and always adds whatever value in offset_to_add to every pointer encountered. (also used for adding pointer difference)
-        hex_location_range_section (int): if a pointer is less than this then we update it.
+        hex_location_range_section (int): If a pointer is less than this then we update it.
+        internal_file_resource (bool): If looking for internal file resource pointers set this to True.
 
     Returns:
         None
     """
     # Setting variables
     hex_content = read_hex_from_offset(file_path, current_location, num_bytes)
+
+    # Loop with internal file resource
+    if not internal_file_resource:
+        update_pointer_data(file_path,destination_path,args.internal_file_resource_offset,hex_location_section,offset_to_add,num_bytes,pointers_overwritten,0,hex_location_range_section,True)
+
+    # Making sure internal file resource offset is set
+    if internal_file_resource and (args.internal_file_resource_offset.lower() == "0x3fffc" or int(args.internal_file_resource_offset,16) == 0):
+        return
+
+    # Updating internal file resource offset
+    if internal_file_resource:
+        ifro_int = int(int(args.internal_file_resource_offset,16)/4)
+        if ifro_int >= hex_location_section and ifro_int <= hex_location_range_section:
+            args.internal_file_resource_offset = hex((ifro_int + offset_to_add) * 4)
 
     # Debug printing
     print(f"Updating pointers in {os.path.basename(file_path)} into output {os.path.basename(destination_path)}:")
@@ -517,8 +1276,10 @@ def update_pointer_data(file_path,destination_path,current_location,hex_location
             new_upper_offset_padded = '{:04x}'.format(int(new_upper_offset)) # 0000 byte format
         if hex_content_lower_offset >= hex_location_section and hex_content_lower_offset <= hex_location_range_section:
             # print(f"Lower hexadecimal content is bigger")
-            new_lower_offset = hex_content_lower_offset + offset_to_add
-            new_lower_offset_padded = '{:04x}'.format(int(new_lower_offset)) # 0000 byte format
+            # Don't update if internal file resource
+            if not internal_file_resource:
+                new_lower_offset = hex_content_lower_offset + offset_to_add
+                new_lower_offset_padded = '{:04x}'.format(int(new_lower_offset)) # 0000 byte format
 
         # Force offset change when using file_to_add (if we're looking at that and not the base file)
         if force_offset != 0:
