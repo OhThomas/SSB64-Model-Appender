@@ -734,7 +734,7 @@ def get_part_pointer_append_location(source_file,part_number,part_index,images_l
 
     return hex(first_part_loc)
 
-def get_common_parts(source_file,main_file,attribute_offset):
+def get_common_parts(source_file,main_file,attribute_offset,low_poly=False):
     """
     Uses main file and attribute offset to find material and animation script pointers.
 
@@ -742,6 +742,7 @@ def get_common_parts(source_file,main_file,attribute_offset):
         file_path (str): Character file (not the main file).
         main_file (str): Main file path.
         attribute_offset (str): Offset to attribute data in main file, refer to ssb_binary_model_attribute_offsets.py
+        low_poly (bool): Set True if low poly info wanted.
 
     Returns:
         tuple[str,str,str,str,str,str,str,str]:
@@ -757,11 +758,19 @@ def get_common_parts(source_file,main_file,attribute_offset):
     TODO:
         - Get low poly material/animation pointers
     """
+    # Setting variables
+    lp_pad = 0
+    material_loc = "0x0"
+
+    # If low poly we add 0x10 to retrieve low poly data
+    if low_poly:
+        lp_pad = 16
+
     # Adding 0x2D4 to find our common parts table to find our animation script table
     common_parts_table = hex(int(attribute_offset,16) + int("0x2D4",16))                                # Adding 0x2D4
     common_parts_table = hex(int(read_hex_from_offset(main_file,common_parts_table,4)[-4:],16) * 4)     # Getting second pointer and multiplying by 4, then reading that in main
-    animation_parts_table = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + 8),4)       # Adding 8 to go to script table pointers in character file
-    animation_parts_table = hex(int(animation_parts_table[-4:],16) * 4)                                    # Getting second pointer and multiplying by 4 (points to animation pointers in character file)
+    animation_parts_table = read_hex_from_offset(main_file,hex(int(common_parts_table,16)+8+lp_pad),4)  # Adding 8 to go to script table pointers in character file
+    animation_parts_table = hex(int(animation_parts_table[-4:],16) * 4)                                 # Getting second pointer and multiplying by 4 (points to animation pointers in character file)
     non_zero_regex = re.compile(r"^(?!00000000$)[a-fA-F0-9]{8}$")                                       # Anything that isn't 00000000
 
     # Using script table pointers from main to find animation data in character file
@@ -770,28 +779,41 @@ def get_common_parts(source_file,main_file,attribute_offset):
     animation_pointer = hex(int(read_hex_from_offset(source_file,animation_pointers,4)[-4:],16) * 4)    # Location of animation script
     animation_script_length = int(animation_pointers,16) - int(animation_pointer,16)                    # Getting length for entire animation data
     animation_data = read_hex_from_offset(source_file,animation_pointer,animation_script_length)        # Ripping entire animation data
-
-    # Getting material pointers
-    # material_pointers = read_hex_from_offset(source_file,"0x08",4)                                    # May need to change to first non zero byte
-    material_pointers = find_pattern(source_file,"0x0",non_zero_regex,num_bytes_read=4,num_bytes_command=4) # Finding first non zero byte as our pointer to material pointers
-    material_pointers = hex(int(material_pointers[1][-4:],16) * 4)                                      # Pointer to first material part pointer
-    material_pointer = hex(int(read_hex_from_offset(source_file,material_pointers,4)[-4:],16) * 4)      # Location of material script
-    material_script_length = int(material_pointers,16) - int(material_pointer,16)                       # Getting length for entire material data
-    material_data = read_hex_from_offset(source_file,material_pointer,material_script_length)           # Ripping entire material data
-
+    
     # Getting high/low poly pointer locations
     hp_pointer = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + 4),4)
     hp_pointer = hex(int(hp_pointer[-4:],16) * 4)
     lp_pointer = read_hex_from_offset(main_file,hex(int(common_parts_table,16) + int("0x14",16)),4)
     lp_pointer = hex(int(lp_pointer[-4:],16) * 4)
 
+    if low_poly:
+        material_loc = lp_pointer
+    else:
+        material_loc = hp_pointer
+
+    # Getting material pointers
+    # material_pointers = read_hex_from_offset(source_file,"0x08",4)                                    # May need to change to first non zero byte
+    material_pointers = find_pattern(source_file,material_loc,non_zero_regex,num_bytes_read=4,num_bytes_command=4) # Finding first non zero byte as our pointer to material pointers
+    material_pointers = hex(int(material_pointers[1][-4:],16) * 4)                                      # Pointer to first material part pointer
+    material_pointer = hex(int(read_hex_from_offset(source_file,material_pointers,4)[-4:],16) * 4)      # Location of material script
+    material_script_length = int(material_pointers,16) - int(material_pointer,16)                       # Getting length for entire material data
+    material_data = read_hex_from_offset(source_file,material_pointer,material_script_length)           # Ripping entire material data
+
     # Getting material/animation pointer strings
     material_pointers_str = get_part_pointers_str(source_file,material_pointers,True)
     material_pointers_str_trim = material_pointers_str.replace("00000000","")
     animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False,lp_pointer)
+    if low_poly:
+        animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False)
+
+    # Checking if material and animation match
     if len(material_pointers_str_trim) != len(animation_pointers_str):
         error_message(f"Something is wrong with finding the material/animation pointers\nMaterial pointers = {material_pointers_str_trim}\nAnimation pointers = {animation_pointers_str}\nThey should be same length but are not, exiting.")
         exit(1)
+
+    # Debug statement
+    if args.debug:
+        print(f"material ({material_pointers}) = {material_pointers_str}\nanimation ({animation_pointers}) = {animation_pointers_str}")
 
     return material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer
 
