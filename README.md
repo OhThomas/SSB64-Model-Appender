@@ -61,7 +61,7 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | -keep_extra_palettes | Keeps extra palettes when removing extra data.|
 | -keep_extra_textures | Keeps extra textures when removing extra data.|
 | -keep_extra_vertices | Keeps extra vertices when removing extra data.|
-| -add_part | Adds a part with given types (prim,diff,array,palette) to the part number given (part:type-value-type-value seperated by commas, ex: '0:palette-FFFFFFFF-array-FFFFFFFF,12-0:prim-FF0000FF,14-4-prim-FF0000FF-diff-FFFFFF0022222200-array-44444444') [any missing values will be filled with 0, or duplicates of the given string] (currently just appending to end of part, index coming soon).|
+| -add_part | Adds a part with given types (prim,diff,array,palette) to the part number given (part-index:type-value-type-value seperated by commas, ex: '0:palette-FFFFFFFF-array-FFFFFFFF,12-0:prim-FF0000FF,14-4-prim-FF0000FF-diff-FFFFFF0022222200-array-44444444') [any missing values will be filled with 0, or duplicates of the given string] (part and index in decimal, values in hex) (leaving index blank appends to the end of that part).|
 | -attribute_offset | Attribute offset for character (if non given, it will find based on first character name in req file for main).|
 | -internal_file_resource_offset | Internal file resource offset for character (if non given, it will find based on first character name in req file for main).|
 | -list_parts | Prints part data from character file (you must supply main file).|

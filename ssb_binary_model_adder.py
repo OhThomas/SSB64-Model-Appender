@@ -837,7 +837,7 @@ if args.delete:
         error_message(e)
         exit(1)
 
-def append_part_pointer(source_path,destination_path,main_file,first_pointer_main,first_pointer_character,part_number_loc_beg,part_number_loc,end_command="0000000000000000",odd_parts_amount=True,last_part=True,pointers_str="",pointers_overwritten=0,hex_location_range_section=65535):
+def append_part_pointer(source_path,destination_path,main_file,first_pointer_main,first_pointer_character,part_number_loc_beg,part_number_loc,end_command="0000000000000000",odd_parts_amount=True,last_part=True,pointers_str="",part_index=-1,pointers_overwritten=0,hex_location_range_section=65535):
     """
     Appends a part pointer to the appropriate spot within a character file while updating pointers.
 
@@ -851,6 +851,7 @@ def append_part_pointer(source_path,destination_path,main_file,first_pointer_mai
         part_number_loc (str): Where to put the pointer (in hexadecimal).
         end_command (str): Pattern to determine end of pointers, 0000000000000000 for material and 00000000 for animation
         pointer_str (str): String of all pointers
+        part_index (int): Index of where the part is being appended to (-1 appends at end).
         pointers_overwritten (int): Keeps track of how many pointers we've overwritten.
         hex_location_range_section (int): if a pointer is less than this then we update it.
 
@@ -863,10 +864,18 @@ def append_part_pointer(source_path,destination_path,main_file,first_pointer_mai
         part_number_loc = hex(int(part_number_loc,16) - 4)
         part_number_loc_content = read_hex_from_offset(source_path,part_number_loc,num_bytes=4)
 
-    # Finding hanging pointers
-    last_pointer = '{:04x}'.format(int(part_number_loc,16))
-    current_pointer = '{:04x}'.format(int(part_number_loc,16) + 4)
-    next_pointer = '{:04x}'.format((int(part_number_loc_content[:4],16) * 4) + 4)
+    # Finding hanging pointers, if at the end use current pointer information to find next
+    if part_index == -1:
+        last_pointer = '{:04x}'.format(int(part_number_loc,16))
+        current_pointer = '{:04x}'.format(int(part_number_loc,16) + 4) # 4 because we're going to append the pointer after this current one
+        next_pointer = '{:04x}'.format((int(part_number_loc_content[:4],16) * 4) + 4)
+    else:
+        last_pointer_full = find_last_pointer_original_character(destination_path,part_number_loc)
+        last_pointer = '{:04x}'.format(int(int(last_pointer_full,16) / 4))
+        current_pointer = '{:04x}'.format(int(part_number_loc,16))
+        next_pointer = '{:04x}'.format(int(part_number_loc,16) + 4)
+
+    # Getting sections for the pointers
     current_pointer_sec = '{:04x}'.format(int(int(current_pointer,16)/4))
     next_pointer_sec = '{:04x}'.format(int(int(next_pointer,16)/4))
     end_of_file_hex_section = '{:04x}'.format(int((os.path.getsize(destination_path) + 4) / 4))
@@ -921,7 +930,6 @@ def append_part_pointer(source_path,destination_path,main_file,first_pointer_mai
 # update image list (anything that will affect pointers we're adding) -> get material/animation pointers/data ->
 # add material animation data (pad) -> add material data -> update pointers in material data ->
 # add palette/array pointers (pad) -> add palette/array data (pad)
-# if args.add_part != "" or args.list_parts:
 def modify_parts():
     """
     Modifies or lists part info from a character file.
@@ -1170,6 +1178,10 @@ def modify_parts():
             part_number = int(part[0])
             part_index = -1
 
+        # Making sure index is within range, if not set to end
+        if part_index > images_amount_list[part_number]-1:
+            part_index = -1
+
         # Debug print statement for part numbers
         if args.debug:
             print(f"part number = {part_number} part index = {part_index} part = {part}")
@@ -1195,7 +1207,7 @@ def modify_parts():
         # Adding data
         if modify_type[:3] == "add":
             # Adding animation pointers
-            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,animation_pointers,part_anim_loc,"00000000",odd_parts_amount,last_part,animation_pointers_str,pointers_overwritten,hex_location_range_section)
+            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,animation_pointers,part_anim_loc,"00000000",odd_parts_amount,last_part,animation_pointers_str,part_index,pointers_overwritten,hex_location_range_section)
             
             # ADDING ANIMATION (I'm not convinced this is even needed; adding pointers and pointing them to existing data should be fine)
             end_of_file_hex = hex(os.path.getsize(destination_path))
@@ -1210,7 +1222,7 @@ def modify_parts():
             # AT THIS POINT THE PART MATERIAL ANIMATION SHOULD BE ADDED
 
             # Adding pointer part
-            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,first_part_loc,part_number_loc,"0000000000000000",odd_parts_amount,last_part,material_pointers_str,pointers_overwritten,hex_location_range_section)
+            append_part_pointer(destination_path,destination_path,args.main_file,first_pointer_main,first_pointer,first_part_loc,part_number_loc,"0000000000000000",odd_parts_amount,last_part,material_pointers_str,part_index,pointers_overwritten,hex_location_range_section)
 
             # Adding new part data
             end_of_file_hex, last_pointer_eof, last_pointer_eof_read = get_last_pointer_info(destination_path)
