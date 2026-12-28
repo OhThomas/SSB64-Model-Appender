@@ -792,7 +792,6 @@ def get_common_parts(source_file,main_file,attribute_offset,low_poly=False):
         material_loc = hp_pointer
 
     # Getting material pointers
-    # material_pointers = read_hex_from_offset(source_file,"0x08",4)                                    # May need to change to first non zero byte
     material_pointers = find_pattern(source_file,material_loc,non_zero_regex,num_bytes_read=4,num_bytes_command=4) # Finding first non zero byte as our pointer to material pointers
     material_pointers = hex(int(material_pointers[1][-4:],16) * 4)                                      # Pointer to first material part pointer
     material_pointer = hex(int(read_hex_from_offset(source_file,material_pointers,4)[-4:],16) * 4)      # Location of material script
@@ -802,7 +801,12 @@ def get_common_parts(source_file,main_file,attribute_offset,low_poly=False):
     # Getting material/animation pointer strings
     material_pointers_str = get_part_pointers_str(source_file,material_pointers,True)
     material_pointers_str_trim = material_pointers_str.replace("00000000","")
-    animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False,lp_pointer)
+
+    # Making sure lp pointer and hp pointer aren't the same so we get the full animation pointer string
+    if lp_pointer != hp_pointer:
+        animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False,lp_pointer)
+    else:
+        animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False)
     if low_poly:
         animation_pointers_str = get_part_pointers_str(source_file,animation_pointers,False)
 
@@ -816,6 +820,59 @@ def get_common_parts(source_file,main_file,attribute_offset,low_poly=False):
         print(f"material ({material_pointers}) = {material_pointers_str}\nanimation ({animation_pointers}) = {animation_pointers_str}")
 
     return material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer
+
+def create_parts_list(destination_path,part_full_info_list,material_pointers_str,animation_pointers_str,low_poly=False):
+    """
+    Creates a parts list from material/animation pointer strings.
+
+    Args:
+        destination_path (str): Destination path.
+        part_full_info_list (list of list): Part list with material pointer, animation pointer, material data and animation data
+            -material_pointers_str (str): Material pointer (pointing to data).
+            -animation_pointers_str (str): Animation pointer (pointing to data).
+            -material_data (str): Entire material data.
+            -animation_data (str): Entire animation data.
+            -part_desc (list of bool): Prim,diff,palette,array (taken from 0x30 in part)
+            -low_poly (bool): True if low poly part.
+        material_pointers_str (str): Entire material pointers str.
+        animation_pointers_str (str): Entire animation pointers str.
+        low_poly (bool): Set True if parts are low poly.
+
+    Returns:
+        part_full_info_list (list of list): Part list with material pointer, animation pointer, material data and animation data
+            -material_pointers_str (str): Material pointer (pointing to data).
+            -animation_pointers_str (str): Animation pointer (pointing to data).
+            -material_data (str): Entire material data.
+            -animation_data (str): Entire animation data.
+            -part_desc (list of bool): Prim,diff,palette,array (taken from 0x30 in part)
+            -low_poly (bool): True if low poly part.
+    """
+    # Splitting common parts into lists
+    material_pointers_str_trim = material_pointers_str.replace("00000000","")
+    material_pointers_str_split = [material_pointers_str_trim[ptr_str:ptr_str+8] for ptr_str in range(0, len(material_pointers_str_trim), 8)]
+    animation_pointers_str_split = [animation_pointers_str[ptr_str:ptr_str+8] for ptr_str in range(0, len(animation_pointers_str), 8)]
+
+    # Debug statement for material/animation pointers
+    if args.debug:
+        print(f"material_pointers_str = {material_pointers_str} animation_pointers_str = {animation_pointers_str}\n")
+    
+    # Creating parts list
+    for ptr_iter,ptr_str in enumerate(material_pointers_str_split):
+        part_full_info_list_ele = []
+        part_full_info_list_ele.append(target(material_pointers_str_split[ptr_iter]))   # material pointer
+        part_full_info_list_ele.append(target(animation_pointers_str_split[ptr_iter]))  # animation pointer
+        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))) # material data
+        anim_amount = find_pattern(destination_path,target(animation_pointers_str_split[ptr_iter]),animation_split_regex)                   # animation data amount to find animation data with
+        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(animation_pointers_str_split[ptr_iter]),int(anim_amount[0],16)-int(target(animation_pointers_str_split[ptr_iter]),16)+8)) # animation data
+
+        # Getting part info
+        part_description = read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))[96:100] # 0x30-0x34 in part for command info
+        part_info_desc = part_desc_bit_mask(part_description)
+        part_full_info_list_ele.append(part_info_desc)
+        part_full_info_list_ele.append(low_poly)
+
+        part_full_info_list.append(part_full_info_list_ele)
+    return part_full_info_list
 
 def populate_palette_array_pointer_info(destination_path,beginning_pointer,array_pointer_amount,palette=True):
     """
@@ -1073,7 +1130,7 @@ def list_parts(full_list):
     Coherently lists part image data for a character file.
 
     Args:
-        full_list (list of str,str,str,str,tuple[bool,bool,bool,bool]): All part data needed.
+        full_list (list of str,str,str,str,tuple[bool,bool,bool,bool],bool): All part data needed.
             - material_pointer (str): The pointer that points to the material data in the material_data argument.
             - animation_pointer (str): The pointer that points to the animation data in the animation_data argument.
             - material_data (str): Material part data.
@@ -1083,12 +1140,16 @@ def list_parts(full_list):
                 - diff (bool): Set true if the part has lighting.
                 - palette (bool): Set true if the part has palette coloring.
                 - array (bool): Set true if the part has texture arrays.
+            - low_poly (bool): Set true if the part is low poly.
 
     Returns:
         str: Table of part data.
     """
     for list_iter,part in enumerate(full_list):
         type = ""
+        low_poly_str = "High poly"
+        if part[5]:
+            low_poly_str = "Low poly"
         if part[4][0]:
             type = type+"primitive, "
         if part[4][1]:
@@ -1097,7 +1158,7 @@ def list_parts(full_list):
             type = type+"palette, "
         if part[4][3]:
             type = type+"array, "
-        print(f"Part {list_iter+1} ({type[:len(type)-2]}):\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}")
+        print(f"{low_poly_str} part {list_iter+1} ({type[:len(type)-2]}):\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}")
         # print(f"Part {list_iter}:\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32)}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32)}\n")
 
     return full_list

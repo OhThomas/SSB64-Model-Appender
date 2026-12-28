@@ -23,7 +23,7 @@ from inspect import currentframe, getframeinfo
 from ssb_binary_model_arguments import args
 from ssb_binary_model_main import update_main_pointer_data, req_file_check
 from ssb_binary_model_adder_folder import add_files
-from ssb_binary_model_functions import remove_hex_from_range, check_for_main, get_first_pointer_original_character, setup_file_paths, get_data, find_pattern, get_last_pointer_info, get_common_parts, target, part_desc_bit_mask, count_costumes, replace_cost_anim, pad_part_color_values, part_type_weighted_list, list_parts, get_part_pointer_append_location, pad_file, add_palette_array_pointers, populate_palette_array_pointer_info, update_fro_file, animation_split_regex
+from ssb_binary_model_functions import remove_hex_from_range, check_for_main, get_first_pointer_original_character, setup_file_paths, get_data, find_pattern, get_last_pointer_info, get_common_parts, target, part_desc_bit_mask, count_costumes, replace_cost_anim, pad_part_color_values, part_type_weighted_list, list_parts, get_part_pointer_append_location, pad_file, add_palette_array_pointers, populate_palette_array_pointer_info, update_fro_file, create_parts_list, animation_split_regex
 from ssb_binary_model_characters import *
 
 file_path = args.file
@@ -933,8 +933,8 @@ def add_parts(parts_to_add):
     Adds parts to the character file in args (parts should be split into separate high and low poly lists).
 
     Args:
-        tuple [list of int,str,str,str,int,int,int,str,list of int,list of int,int,int]:
-            - 0 (list of int): Part to add to.
+        tuple [str,str,str,str,int,int,int,str,list of int,list of int,int,int]:
+            - 0 (str): Part to add to.
             - 1 (str): Material data.
             - 2 (str): Animation data.
             - 3 (str): Palette + array data.
@@ -1109,39 +1109,20 @@ def modify_parts():
     parts_to_add = []
     parts_to_add_hp = []
     parts_to_add_lp = []
+    part_full_info_list = [] # list of [material_pointer,animation_pointer,material_data,animation_data,tuple[prim,diff,palette,array],low_poly]
     
     # Finding attribute offset
     if args.attribute_offset == "":
         args.attribute_offset = get_attribute_offset(args.main_file,args.req_file)
-    
-    # Getting common parts (material/animation pointers/data)
+
+    # Getting common parts (material/animation pointers/data) for high poly
     material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer = get_common_parts(destination_path,args.main_file,args.attribute_offset)
+    part_full_info_list = create_parts_list(destination_path,part_full_info_list,material_pointers_str,animation_pointers_str,False)
 
-    # Splitting common parts into lists
-    material_pointers_str_trim = material_pointers_str.replace("00000000","")
-    material_pointers_str_split = [material_pointers_str_trim[ptr_str:ptr_str+8] for ptr_str in range(0, len(material_pointers_str_trim), 8)]
-    animation_pointers_str_split = [animation_pointers_str[ptr_str:ptr_str+8] for ptr_str in range(0, len(animation_pointers_str), 8)]
-
-    # Debug statement for material/animation pointers as well as high poly / low poly locations
-    if args.debug:
-        print(f"material_pointers_str = {material_pointers_str} animation_pointers_str = {animation_pointers_str}\nhp_pointer = {hp_pointer} lp_pointer = {lp_pointer}")
-
-    # Creating parts list
-    part_full_info_list = [] # list of [material_pointer,animation_pointer,material_data,animation_data,tuple[prim,diff,palette,array]]
-    for ptr_iter,ptr_str in enumerate(material_pointers_str_split):
-        part_full_info_list_ele = []
-        part_full_info_list_ele.append(target(material_pointers_str_split[ptr_iter]))   # material pointer
-        part_full_info_list_ele.append(target(animation_pointers_str_split[ptr_iter]))  # animation pointer
-        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))) # material data
-        anim_amount = find_pattern(destination_path,target(animation_pointers_str_split[ptr_iter]),animation_split_regex)                   # animation data amount to find animation data with
-        part_full_info_list_ele.append(read_hex_from_offset(destination_path,target(animation_pointers_str_split[ptr_iter]),int(anim_amount[0],16)-int(target(animation_pointers_str_split[ptr_iter]),16)+8)) # animation data
-
-        # Getting part info
-        part_description = read_hex_from_offset(destination_path,target(material_pointers_str_split[ptr_iter]),int("0x78",16))[96:100] # 0x30-0x34 in part for command info
-        part_info_desc = part_desc_bit_mask(part_description)
-        part_full_info_list_ele.append(part_info_desc)
-
-        part_full_info_list.append(part_full_info_list_ele)
+    # Getting common parts (material/animation pointers/data) for low poly (making sure there are different low poly parts)
+    if hp_pointer != lp_pointer:
+        material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer = get_common_parts(destination_path,args.main_file,args.attribute_offset,True)
+        part_full_info_list = create_parts_list(destination_path,part_full_info_list,material_pointers_str,animation_pointers_str,True)
 
     # Listing parts
     if args.list_parts:
@@ -1316,8 +1297,8 @@ def modify_parts():
         print(f"First part should be at: {first_part_loc_d}")
 
     # Adding low/high poly parts
-    add_parts(parts_to_add_hp)
     add_parts(parts_to_add_lp)
+    add_parts(parts_to_add_hp)
 
     # Padding end of file with 0000000000000000
     pad_file(destination_path, "0000000000000000")
