@@ -821,6 +821,44 @@ def get_common_parts(source_file,main_file,attribute_offset,low_poly=False):
 
     return material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_pointer,lp_pointer
 
+def create_images_list(material_pointers_str):
+    """
+    Creates list with how many images each part has.
+
+    Args:
+        material_pointers_str (str): Entire material pointers as a string.
+
+    Returns:
+        images_amount_list (list of int): How many images each part has in a list.
+    """
+    # Getting how many images are in every part
+    images_amount_list = []
+    # material_split_regex = r'0{8,12}(?!.*0{8})'
+
+    # Splitting material pointers
+    material_pointers_split = []
+    material_pointers_iter = 0
+    for i in range(0, len(material_pointers_str),8):
+        chunk = material_pointers_str[i : i + 8]
+        if chunk == "00000000":
+            material_pointers_iter = material_pointers_iter + 1
+            continue
+        elif len(material_pointers_split) <= material_pointers_iter:
+            material_pointers_split.append(chunk)
+        else:
+            material_pointers_split[material_pointers_iter] = material_pointers_split[material_pointers_iter] + chunk
+
+    # Populating images list
+    for material_iter,material_point in enumerate(material_pointers_split):
+        # Since each image has a pointer in each part, we can divide by 8 since a pointer has 8 characters
+        material_amount = int(len(material_point)/8)
+        images_amount_list.append(material_amount)
+
+        # Debug statement for how many images each part has
+        if args.debug:
+            print(f"Material {material_iter} has {material_amount} images, material pointer data = {material_point}")
+    return images_amount_list
+
 def create_parts_list(destination_path,part_full_info_list,material_pointers_str,animation_pointers_str,low_poly=False):
     """
     Creates a parts list from material/animation pointer strings.
@@ -834,6 +872,7 @@ def create_parts_list(destination_path,part_full_info_list,material_pointers_str
             -animation_data (str): Entire animation data.
             -part_desc (list of bool): Prim,diff,palette,array (taken from 0x30 in part)
             -low_poly (bool): True if low poly part.
+            -part_number (str): Which part number this belongs to.
         material_pointers_str (str): Entire material pointers str.
         animation_pointers_str (str): Entire animation pointers str.
         low_poly (bool): Set True if parts are low poly.
@@ -846,6 +885,7 @@ def create_parts_list(destination_path,part_full_info_list,material_pointers_str
             -animation_data (str): Entire animation data.
             -part_desc (list of bool): Prim,diff,palette,array (taken from 0x30 in part)
             -low_poly (bool): True if low poly part.
+            -part_number (str): Which part number this belongs to.
     """
     # Splitting common parts into lists
     material_pointers_str_trim = material_pointers_str.replace("00000000","")
@@ -855,6 +895,11 @@ def create_parts_list(destination_path,part_full_info_list,material_pointers_str
     # Debug statement for material/animation pointers
     if args.debug:
         print(f"material_pointers_str = {material_pointers_str} animation_pointers_str = {animation_pointers_str}\n")
+
+    # Getting how many images are in every part
+    images_amount_list = create_images_list(material_pointers_str)
+    image_iter = 0
+    image_track = 1
     
     # Creating parts list
     for ptr_iter,ptr_str in enumerate(material_pointers_str_split):
@@ -870,6 +915,14 @@ def create_parts_list(destination_path,part_full_info_list,material_pointers_str
         part_info_desc = part_desc_bit_mask(part_description)
         part_full_info_list_ele.append(part_info_desc)
         part_full_info_list_ele.append(low_poly)
+        part_full_info_list_ele.append(str(image_iter)+"-"+str(image_track-1))
+
+        # Advancing image list
+        if image_track >= images_amount_list[image_iter]:
+            image_track = 1
+            image_iter = image_iter + 1
+        else:
+            image_track = image_track + 1
 
         part_full_info_list.append(part_full_info_list_ele)
     return part_full_info_list
@@ -1007,7 +1060,7 @@ def part_type_weighted_list(part_full_info_list,prim_value,diff_value,palette_va
     Finds part by using what type values are set to find which part most likely matches it with a weighted list.
 
     Args:
-        part_full_info_list (list of str,str,str,str,tuple[bool,bool,bool,bool]): 
+        part_full_info_list (list of str,str,str,str,tuple[bool,bool,bool,bool],bool,str): 
             - material_pointer (str): Part pointer for associated material.
             - animation_pointer (str): Part pointer for associated animation.
             - material_data (str): Part material data.
@@ -1017,6 +1070,8 @@ def part_type_weighted_list(part_full_info_list,prim_value,diff_value,palette_va
                 - diff_set (bool): If diff is set in argument.
                 - palette_set (bool): If palette is set in argument.
                 - array_set (bool): If array is set in argument.
+            - low_poly (bool): Set if low poly parts.
+            - part_number (str): Part number and index.
         prim_value (str): Value of primitive data in argument (in hexadecimal).
         diff_value (str): Value of diff data in argument (in hexadecimal).
         palette_value (str): Value of palette data in argument (in hexadecimal).
@@ -1141,15 +1196,16 @@ def list_parts(full_list):
                 - palette (bool): Set true if the part has palette coloring.
                 - array (bool): Set true if the part has texture arrays.
             - low_poly (bool): Set true if the part is low poly.
+            - part_number (int): Which part this image belongs to.
 
     Returns:
         str: Table of part data.
     """
     for list_iter,part in enumerate(full_list):
         type = ""
-        low_poly_str = "High poly"
+        low_poly_str = "High poly part "+str(part[6])
         if part[5]:
-            low_poly_str = "Low poly"
+            low_poly_str = "Low poly part "+str(part[6])
         if part[4][0]:
             type = type+"primitive, "
         if part[4][1]:
@@ -1158,7 +1214,7 @@ def list_parts(full_list):
             type = type+"palette, "
         if part[4][3]:
             type = type+"array, "
-        print(f"{low_poly_str} part {list_iter+1} ({type[:len(type)-2]}):\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}")
+        print(f"{low_poly_str}, image #{list_iter+1} ({type[:len(type)-2]}):\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32, initial_indent="\t\t", subsequent_indent="\t\t")}")
         # print(f"Part {list_iter}:\n\tMaterial at ({part[0]}):\n{textwrap.fill(part[2], width=32)}\n\tAnimation at ({part[1]}):\n{textwrap.fill(part[3], width=32)}\n")
 
     return full_list

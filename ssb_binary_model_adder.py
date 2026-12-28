@@ -23,7 +23,7 @@ from inspect import currentframe, getframeinfo
 from ssb_binary_model_arguments import args
 from ssb_binary_model_main import update_main_pointer_data, req_file_check
 from ssb_binary_model_adder_folder import add_files
-from ssb_binary_model_functions import remove_hex_from_range, check_for_main, get_first_pointer_original_character, setup_file_paths, get_data, find_pattern, get_last_pointer_info, get_common_parts, target, part_desc_bit_mask, count_costumes, replace_cost_anim, pad_part_color_values, part_type_weighted_list, list_parts, get_part_pointer_append_location, pad_file, add_palette_array_pointers, populate_palette_array_pointer_info, update_fro_file, create_parts_list, animation_split_regex
+from ssb_binary_model_functions import remove_hex_from_range, check_for_main, get_first_pointer_original_character, setup_file_paths, get_data, find_pattern, get_last_pointer_info, get_common_parts, target, part_desc_bit_mask, count_costumes, replace_cost_anim, pad_part_color_values, part_type_weighted_list, list_parts, get_part_pointer_append_location, pad_file, add_palette_array_pointers, populate_palette_array_pointer_info, update_fro_file, create_parts_list, create_images_list, animation_split_regex
 from ssb_binary_model_characters import *
 
 file_path = args.file
@@ -864,8 +864,7 @@ def append_part_pointer(source_path,destination_path,main_file,first_pointer_mai
     """
     # Finding hanging pointers, looking forward or behind depending on if we're appending (to know where pointers for sure are)
     if part_index == -1:
-        part_number_loc = hex(int(part_number_loc,16)+4)
-        last_pointer = hex(int(part_number_loc,16)-4)
+        last_pointer = find_last_pointer_original_character(destination_path,part_number_loc)
         next_pointer = hex((int(read_hex_from_offset(destination_path,last_pointer,2),16) + 1) * 4)
     else:
         last_pointer = find_last_pointer_original_character(destination_path,part_number_loc)
@@ -971,18 +970,8 @@ def add_parts(parts_to_add):
         low_poly = (part_poly.lower()[:2] == "lo")
 
         # Getting how many images are in every part
-        images_amount_list = []
         material_pointers,material_pointers_str,material_data,animation_pointers,animation_pointers_str,animation_data,hp_loc,lp_loc = get_common_parts(destination_path,args.main_file,args.attribute_offset,low_poly)
-        # material_split_regex = r'0{8,12}(?!.*0{8})'
-        material_pointers_split = material_pointers_str.split("00000000")
-        for material_iter,material_point in enumerate(material_pointers_split):
-            # Since each image has a pointer in each part, we can divide by 8 since a pointer has 8 characters
-            material_amount = int(len(material_point)/8)
-            images_amount_list.append(material_amount)
-
-            # Debug statement for how many images each part has
-            if args.debug:
-                print(f"Material {material_iter} has {material_amount} images, material pointer data = {material_point}")
+        images_amount_list = create_images_list(material_pointers_str)
 
         # Making sure index is within range, if not set to end
         if part_index > images_amount_list[part_number]-1 or part_index < 0:
@@ -1109,7 +1098,7 @@ def modify_parts():
     parts_to_add = []
     parts_to_add_hp = []
     parts_to_add_lp = []
-    part_full_info_list = [] # list of [material_pointer,animation_pointer,material_data,animation_data,tuple[prim,diff,palette,array],low_poly]
+    part_full_info_list = [] # list of [material_pointer,animation_pointer,material_data,animation_data,tuple[prim,diff,palette,array],low_poly,part_number]
     
     # Finding attribute offset
     if args.attribute_offset == "":
