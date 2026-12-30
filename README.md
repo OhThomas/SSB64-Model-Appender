@@ -37,7 +37,8 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | Change pointer data that points within a range (can be used to help relocate data elsewhere): | `python ssb_binary_model_adder.py -file 1577.bin -offset 0x50D0-0x96C8 -subtract 0x50D0 -output 1577highpoly.bin`|
 | Remove extra data (like duplicate palettes, textures, vertices): | `python ssb_binary_model_remover.py -file 1577.bin -main_file 1576.bin -output 1577trim.bin`|
 | List part data information: | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -list_parts`|
-| Add part data (to add coloring, palettes, or images [for texture animations] to a part): | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -add_part 7:palette-FFFFFFFF -output 1577newpart.bin`|
+| Add part data (to add coloring, palettes, and/or images [for texture animations] to a part): | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -add_part high-7:palette-FFFFFFFF -output 1577newpart.bin`|
+| Add parts with shared data (have multiple parts use the same data): | `python ssb_binary_model_adder.py -file 1577.bin -main_file 1576.bin -add_part high-7-low-7-low-8-2:palette-FFFFFFFF -output 1577newpart.bin`|
 
 ## Arguments
 | Argument | Description |
@@ -61,7 +62,7 @@ This was used to help create [San Antonio Remix v2.0.1](https://github.com/OhTho
 | -keep_extra_palettes | Keeps extra palettes when removing extra data.|
 | -keep_extra_textures | Keeps extra textures when removing extra data.|
 | -keep_extra_vertices | Keeps extra vertices when removing extra data.|
-| -add_part | Adds a part with given types (prim,diff,array,palette) to the part number given (poly-part-index:type-value-type-value seperated by commas, ex: 'high-0:palette-FFFFFFFF-array-FFFFFFFF,high-12-0:prim-FF0000FF,low-14-4:prim-FF0000FF-diff-FFFFFF0022222200-array-44444444') (any missing values will be filled with 0, or duplicates of the given string) (part and index in decimal, values in hex) (leaving index blank appends to the end of that part).|
+| -add_part | Adds a part with given types (prim,diff,array,palette) to the part number given (poly-part-index:type-value seperated by commas, ex: 'high-0:palette-FFFFFFFF-array-FFFFFFFF,high-12-0:prim-FF0000FF,low-14-4:prim-FF0000FF-diff-FFFFFF0022222200-array-44444444') (any missing values will be filled with 0, or duplicates of the given string) (part and index in decimal, values in hex) (leaving index blank appends to the end of that part) (you can have parts share data, ex: low-1-high-1-high-2-2:palette-FFFFFFFF).|
 | -attribute_offset | Attribute offset for character (if non given, it will find based on first character name in req file for main).|
 | -internal_file_resource_offset | Internal file resource offset for character (if non given, it will find based on first character name in req file for main).|
 | -list_parts | Prints part data from character file (you must supply main file).|
