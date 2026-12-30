@@ -884,7 +884,7 @@ def append_part_pointer(source_path,destination_path,main_file,first_pointer_mai
         end_of_file_hex_section = '{:04x}'.format(int((int(new_data_offset,16) + 4)/4))
 
     # Setting up location variables to add data
-    hex_location_section = int((int(part_number_loc, 16) + 4 ) / 4)
+    hex_location_section = int((int(part_number_loc, 16)) / 4)
     offset_to_add = 1
 
     # Debug print for pointer locations
